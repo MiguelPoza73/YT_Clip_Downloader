@@ -140,24 +140,31 @@ def audio_51(carpeta):
                   "-c:a", "aac", "-b:a", "384k", "-movflags", "+faststart")
 
 
-def _crear_hls(carpeta, tipo, *video):
-    """Lista HLS de 12 s con segmentos de 2 s; `tipo` es mpegts o fmp4."""
-    base = (carpeta / f"{tipo}{len(video)}").as_posix()
-    return _crear(carpeta / f"{tipo}{len(video)}.m3u8",
-                  "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=12",
-                  "-f", "lavfi", "-i", "sine=duration=12", *video,
+VIDEO_HLS = ["-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30:duration=12"]
+AUDIO_HLS = ["-f", "lavfi", "-i", "sine=duration=12"]
+
+
+def _crear_hls(carpeta, nombre, tipo, *entradas):
+    """Lista HLS con segmentos de 2 s; `tipo` es mpegts o fmp4."""
+    ext = "ts" if tipo == "mpegts" else "m4s"
+    return _crear(carpeta / f"{nombre}.m3u8", *entradas,
                   "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
                   "-force_key_frames", "expr:gte(t,n_forced*2)", "-c:a", "aac",
                   "-hls_time", "2", "-hls_list_size", "0", "-hls_segment_type", tipo,
-                  "-hls_fmp4_init_filename", f"{tipo}{len(video)}-inicial.mp4",
-                  "-hls_segment_filename", f"{base}-%d.{'ts' if tipo == 'mpegts' else 'm4s'}")
+                  "-hls_fmp4_init_filename", f"{nombre}-inicial.mp4",
+                  "-hls_segment_filename", (carpeta / f"{nombre}-%d.{ext}").as_posix())
 
 
 @pytest.fixture(scope="session")
 def listas(carpeta):
-    """tipo: (lista, segmento de 6 a 8 s)"""
-    return {tipo: (_crear_hls(carpeta, tipo), carpeta / f"{tipo}0-3.{ext}")
-            for tipo, ext in (("mpegts", "ts"), ("fmp4", "m4s"))}
+    """(contenido, tipo): (lista, segmento de 6 a 8 s)"""
+    resultado = {}
+    for tipo, ext in (("mpegts", "ts"), ("fmp4", "m4s")):
+        for contenido, entradas in (("todo", VIDEO_HLS + AUDIO_HLS), ("audio", AUDIO_HLS)):
+            nombre = f"{contenido}-{tipo}"
+            resultado[contenido, tipo] = (_crear_hls(carpeta, nombre, tipo, *entradas),
+                                          carpeta / f"{nombre}-3.{ext}")
+    return resultado
 
 
 @pytest.fixture
@@ -170,7 +177,7 @@ def servidor(carpeta):
 @pytest.fixture
 def red_impaciente(monkeypatch):
     """Esperas cortas para que las averías se prueben en segundos."""
-    monkeypatch.setattr(corte, "ESPERA_RED", 1)
+    monkeypatch.setattr(corte, "ESPERA_RED", 0.5)
     monkeypatch.setattr(corte, "PAUSA_REINTENTO", 0)
 
 
@@ -280,45 +287,57 @@ def test_fuente_que_no_es_http(muestra, tmp_path):
 @pytest.mark.parametrize("tipo", ["mpegts", "fmp4"])
 def test_hls_intacto(servidor, listas, tmp_path, tipo):
     destino = tmp_path / "clip.mp4"
-    cortar(servidor.fuente(listas[tipo][0]), None, 1, 11, destino, _callar)
+    cortar(servidor.fuente(listas["todo", tipo][0]), None, 5, 9, destino, _callar)
     datos = _ffmpeg("-i", destino)
-    assert _duracion(datos) == pytest.approx(10.0, abs=0.1)
+    assert _duracion(datos) == pytest.approx(4.0, abs=0.1)
     assert "Video: h264" in datos and "Audio: aac" in datos
 
 
-def test_pocos_fotogramas_por_segundo(carpeta, tmp_path):
-    lento = _crear(carpeta / "lento.mp4", "-f", "lavfi", "-i",
-                   "testsrc2=size=640x360:rate=1/2:duration=12", "-pix_fmt", "yuv420p")
-    cortar(Fuente(str(lento), {}), None, 3, 9, tmp_path / "clip.mp4", _callar)
+@pytest.mark.parametrize("tipo", ["mpegts", "fmp4"])
+def test_audio_hls_intacto(servidor, listas, muestra_muda, tmp_path, tipo):
+    destino = tmp_path / "clip.mp4"
+    cortar(servidor.fuente(muestra_muda), servidor.fuente(listas["audio", tipo][0]),
+           5, 9, destino, _callar)
+    assert "Audio: aac" in _ffmpeg("-i", destino)
+
+
+@pytest.fixture(scope="session")
+def quieto(carpeta, muestra_muda):
+    """Vídeo cuya imagen no cambia entre los segundos 3 y 6."""
+    return _crear(carpeta / "quieto.mp4", "-i", muestra_muda,
+                  "-vf", "select='not(between(t,3.01,6))'", "-fps_mode", "vfr")
+
+
+@pytest.mark.parametrize("inicio, fin, con_audio", [
+    (2, 5, True), (2, 4, True), (3, 5, True), (2, 8, True), (4, 8, False),
+])
+def test_imagen_quieta(quieto, audio_51, tmp_path, inicio, fin, con_audio):
+    audio = Fuente(str(audio_51), {}) if con_audio else None
+    cortar(Fuente(str(quieto), {}), audio, inicio, fin, tmp_path / "clip.mp4", _callar)
+    assert "Video: h264" in _ffmpeg("-i", tmp_path / "clip.mp4")
+
+
+def test_audio_directo_que_acaba_antes_es_del_video(carpeta, muestra_muda, audio_51, tmp_path):
+    corto = _crear(carpeta / "corto.m4a", "-i", audio_51, "-t", "6", "-c", "copy")
+    cortar(Fuente(str(muestra_muda), {}), Fuente(str(corto), {}), 3, 9,
+           tmp_path / "clip.mp4", _callar)
     assert (tmp_path / "clip.mp4").exists()
 
 
 def test_pocos_fotogramas_por_segundo_en_hls(carpeta, tmp_path):
-    lento = _crear_hls(carpeta, "mpegts", "-r", "1", "-bf", "0")
+    lento = _crear_hls(carpeta, "lento", "mpegts", *VIDEO_HLS, "-r", "1", "-bf", "0")
     cortar(Fuente(str(lento), {}), None, 3, 9, tmp_path / "clip.mp4", _callar)
     assert (tmp_path / "clip.mp4").exists()
 
 
-def test_fotogramas_irregulares(carpeta, muestra_muda, tmp_path):
-    """Un vídeo que se queda quieto de 3 a 6 s no es un vídeo al que le falte un trozo."""
-    irregular = _crear(carpeta / "irregular.mp4", "-i", muestra_muda,
-                       "-vf", "select='not(between(t,3.01,6))'", "-fps_mode", "vfr")
-    cortar(Fuente(str(irregular), {}), None, 2, 8, tmp_path / "clip.mp4", _callar)
-    assert (tmp_path / "clip.mp4").exists()
-
-
-def test_lento_pero_avanzando_no_se_para(servidor, muestra, tmp_path, monkeypatch):
-    monkeypatch.setattr(corte, "ESPERA_AVANCE", 2)
-    servidor.pausa = 0.03
-    antes = time.monotonic()
-    cortar(servidor.fuente(muestra), None, 0, 9, tmp_path / "clip.mp4", _callar)
-    assert time.monotonic() - antes > 2.5  # más que el límite
-
-
-def test_progreso(servidor, muestra, tmp_path):
+def test_progreso(servidor, muestra, tmp_path, monkeypatch):
+    """También comprueba que no se para un clip lento que sigue avanzando."""
+    monkeypatch.setattr(corte, "ESPERA_AVANCE", 1.5)
     servidor.pausa = 0.03
     valores = []
-    cortar(servidor.fuente(muestra), None, 3, 7, tmp_path / "clip.mp4", valores.append)
+    antes = time.monotonic()
+    cortar(servidor.fuente(muestra), None, 0, 9, tmp_path / "clip.mp4", valores.append)
+    assert time.monotonic() - antes > 2  # más que el límite
     assert valores == sorted(set(valores))
     assert 0 < valores[0] < 1 and valores[-1] == 1.0
 
@@ -356,7 +375,7 @@ def test_no_sobrescribe(servidor, muestra, tmp_path):
 def test_no_sobrescribe_si_el_destino_aparece_a_mitad(servidor, muestra, tmp_path):
     destino = tmp_path / "clip.mp4"
     with pytest.raises(FileExistsError):
-        cortar(servidor.fuente(muestra), None, 3, 7, destino,
+        cortar(servidor.fuente(muestra), None, 3, 4, destino,
                lambda _: destino.write_bytes(b"ajeno"))
     assert destino.read_bytes() == b"ajeno"
     assert list((tmp_path / PARCIALES).iterdir()) == []
@@ -418,46 +437,29 @@ def test_red_atascada_termina(servidor, muestra_muda, tmp_path, red_impaciente, 
     assert _sin_restos(destino)
 
 
-def test_video_que_acaba_antes_es_un_error(muestra, tmp_path):
-    """ffmpeg termina bien, pero faltan segundos."""
-    destino = tmp_path / "clip.mp4"
-    with pytest.raises(ErrorUsuario, match="incompleto"):
-        cortar(Fuente(str(muestra), {}), None, 7, 14, destino, _callar)
-    assert _sin_restos(destino)
-
-
-def test_imagen_mas_corta_que_el_audio_es_un_error(carpeta, muestra_muda, audio_51, tmp_path):
-    """La duración del archivo sería correcta: hay que medir la imagen."""
-    corta = _crear(carpeta / "corta.mp4", "-i", muestra_muda, "-t", "6", "-c", "copy")
-    destino = tmp_path / "clip.mp4"
-    with pytest.raises(ErrorUsuario, match="incompleto"):
-        cortar(Fuente(str(corta), {}), Fuente(str(audio_51), {}), 3, 9, destino, _callar)
-    assert _sin_restos(destino)
-
-
 @pytest.mark.parametrize("tipo, averia", [
     ("mpegts", "falta"), ("mpegts", "truncado"), ("mpegts", "atascado"),
     ("fmp4", "falta"), ("fmp4", "truncado"), ("fmp4", "atascado"),
 ])
 def test_hls_con_un_segmento_danado(servidor, listas, tmp_path, red_impaciente, tipo, averia):
-    lista, segmento = listas[tipo]
+    lista, segmento = listas["todo", tipo]
     if averia == "falta":
         servidor.fallos[segmento.name] = 404
     else:
         servidor.topes[segmento.name] = segmento.stat().st_size // 2
         servidor.atascar = averia == "atascado"
     destino = tmp_path / "clip.mp4"
-    with pytest.raises(ErrorUsuario, match="conexión|incompleto"):
-        cortar(servidor.fuente(lista), None, 1, 11, destino, _callar)
+    with pytest.raises(ErrorUsuario, match="conexión"):
+        cortar(servidor.fuente(lista), None, 5, 9, destino, _callar)
     assert _sin_restos(destino)
 
 
 def test_hls_con_un_segmento_rechazado(servidor, listas, tmp_path):
-    lista, segmento = listas["mpegts"]
+    lista, segmento = listas["todo", "mpegts"]
     servidor.fallos[segmento.name] = 403
     destino = tmp_path / "clip.mp4"
     with pytest.raises(RuntimeError) as error:
-        cortar(servidor.fuente(lista), None, 1, 11, destino, _callar)
+        cortar(servidor.fuente(lista), None, 5, 9, destino, _callar)
     assert "rechazado" in traducir_error(error.value)
     assert _sin_restos(destino)
 
@@ -465,11 +467,12 @@ def test_hls_con_un_segmento_rechazado(servidor, listas, tmp_path):
 def test_hueco_en_hls_sin_avisos_de_ffmpeg(servidor, listas, tmp_path, monkeypatch):
     """La medida de la imagen basta aunque cambien los textos de ffmpeg."""
     monkeypatch.setattr(corte, "_LECTURA_CORTADA", ())
-    lista, segmento = listas["mpegts"]
+    lista, segmento = listas["todo", "mpegts"]
     servidor.fallos[segmento.name] = 404
     destino = tmp_path / "clip.mp4"
-    with pytest.raises(ErrorUsuario, match="incompleto"):
-        cortar(servidor.fuente(lista), None, 1, 11, destino, _callar)
+    # También puede ser una pausa del vídeo: no se culpa solo a la conexión.
+    with pytest.raises(ErrorUsuario, match="pausa"):
+        cortar(servidor.fuente(lista), None, 5, 9, destino, _callar)
     assert _sin_restos(destino)
 
 
@@ -486,17 +489,6 @@ def test_sin_avance_se_para(servidor, muestra_muda, tmp_path, monkeypatch):
     assert _sin_restos(destino)
 
 
-def test_medio_segundo_de_menos_solo_vale_al_final_del_video(carpeta, muestra_muda, tmp_path):
-    corta = _crear(carpeta / "nueve_y_medio.mp4", "-i", muestra_muda, "-t", "9.5", "-c", "copy")
-    fuente, destino = Fuente(str(corta), {}), tmp_path / "clip.mp4"
-    for duracion_video in (None, 11):
-        with pytest.raises(ErrorUsuario, match="incompleto"):
-            cortar(fuente, None, 9, 10, destino, _callar, duracion_video=duracion_video)
-        assert _sin_restos(destino)
-    cortar(fuente, None, 9, 10, destino, _callar, duracion_video=10)
-    assert _duracion(_ffmpeg("-i", destino)) == pytest.approx(0.5, abs=0.1)
-
-
 def test_no_poder_borrar_el_parcial_no_tapa_el_error(muestra, tmp_path, monkeypatch):
     def no_borrar(*args, **kwargs):
         raise PermissionError("en uso")
@@ -507,3 +499,47 @@ def test_no_poder_borrar_el_parcial_no_tapa_el_error(muestra, tmp_path, monkeypa
     monkeypatch.setattr(corte.Path, "unlink", no_borrar)
     with pytest.raises(ValueError, match="el original"):
         cortar(Fuente(str(muestra), {}), None, 3, 4, tmp_path / "clip.mp4", avisar)
+
+
+@pytest.mark.parametrize("tipo", ["mpegts", "fmp4"])
+@pytest.mark.parametrize("averia", ["truncado", "atascado"])
+def test_audio_hls_con_un_segmento_danado(servidor, listas, muestra_muda, tmp_path,
+                                          red_impaciente, tipo, averia):
+    lista, segmento = listas["audio", tipo]
+    servidor.topes[segmento.name] = segmento.stat().st_size // 2
+    servidor.atascar = averia == "atascado"
+    destino = tmp_path / "clip.mp4"
+    with pytest.raises(ErrorUsuario, match="conexión"):
+        cortar(servidor.fuente(muestra_muda), servidor.fuente(lista), 5, 9, destino, _callar)
+    assert _sin_restos(destino)
+
+
+def test_audio_hls_corto_solo_vale_al_final_del_video(carpeta, muestra_muda, tmp_path):
+    lista = _crear_hls(carpeta, "corto", "fmp4", "-f", "lavfi", "-i", "sine=duration=9.4")
+    video, audio = Fuente(str(muestra_muda), {}), Fuente(str(lista), {})
+    destino = tmp_path / "clip.mp4"
+    with pytest.raises(ErrorUsuario, match="sonido"):
+        cortar(video, audio, 6, 10, destino, _callar, duracion_video=11)
+    assert _sin_restos(destino)
+    cortar(video, audio, 6, 10, destino, _callar, duracion_video=10)
+    assert destino.exists()
+
+
+def test_tramo_sin_ningun_fotograma(quieto, audio_51, tmp_path):
+    destino = tmp_path / "clip.mp4"
+    with pytest.raises(ErrorUsuario, match="imagen"):
+        cortar(Fuente(str(quieto), {}), Fuente(str(audio_51), {}), 4, 5, destino, _callar)
+    assert _sin_restos(destino)
+
+
+def test_rechazo_seguido_de_atasco_es_un_rechazo(servidor, listas, tmp_path, monkeypatch):
+    monkeypatch.setattr(corte, "ESPERA_AVANCE", 2)
+    lista, segmento = listas["todo", "mpegts"]
+    servidor.fallos[segmento.name] = 403
+    servidor.topes[segmento.name.replace("-3.", "-4.")] = 0
+    servidor.atascar = True
+    destino = tmp_path / "clip.mp4"
+    with pytest.raises(RuntimeError) as error:
+        cortar(servidor.fuente(lista), None, 5, 9, destino, _callar)
+    assert "rechazado" in traducir_error(error.value)
+    assert _sin_restos(destino)

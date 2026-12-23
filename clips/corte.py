@@ -22,8 +22,9 @@ ESPERA_AVANCE = 90  # segundos sin avanzar el clip antes de matar ffmpeg
 ESPERA_RED = 20
 PAUSA_REINTENTO = 5  # ffmpeg reintenta tras 0, 1, 3... segundos, hasta este máximo
 
-MARGEN = 0.15  # segundos que pueden faltar al final del clip
-HUECO_HLS = 1  # segundos sin imagen que delatan un segmento perdido
+# Segundos sin imagen o sin sonido que delatan un trozo perdido en una fuente HLS
+HUECO_IMAGEN = 0.5
+HUECO_SONIDO = 0.3
 
 # Si falta un trozo de la fuente, ffmpeg lo escribe pero termina con código 0.
 _LECTURA_CORTADA = ("Error during demuxing",
@@ -103,11 +104,10 @@ def _ejecutar(orden: list[str], duracion: int, avisar: Callable[[float], None]) 
         finally:
             terminado.set()
             lector.join()
-    if atascado.is_set() and proceso.returncode:
-        raise ErrorUsuario(_ERROR_CONEXION)
     # Las direcciones van firmadas: fuera del mensaje.
     texto = re.sub(r"https?://\S+", "<dirección>", "".join(errores))
-    cortada = any(e in texto for e in _LECTURA_CORTADA)
+    cortada = (any(e in texto for e in _LECTURA_CORTADA)
+               or atascado.is_set() and proceso.returncode != 0)
     # Un rechazo de YouTube (403) no es un problema de conexión.
     rechazos = [linea for linea in texto.splitlines() if "HTTP error 403" in linea]
     if not rechazos and (cortada or any(e in texto for e in _SIN_ABRIR)):
@@ -118,42 +118,56 @@ def _ejecutar(orden: list[str], duracion: int, avisar: Callable[[float], None]) 
         raise RuntimeError(f"ffmpeg ha fallado (código {proceso.returncode}):\n{final}")
 
 
-def _medir_imagen(archivo: Path) -> tuple[float, list[float]]:
-    """Segundo en que acaba la imagen y tiempos entre fotogramas seguidos.
+def _es_hls(fuente: Fuente) -> bool:
+    return ".m3u8" in fuente.url
 
-    No basta la duración del archivo: puede ser la del audio.
-    """
+
+def _tiempos(archivo: Path) -> dict[str, list[float]]:
+    """Segundo de cada paquete de las pistas `video` y `audio`, en orden."""
     salida = subprocess.run(
         [str(ffmpeg()), "-nostdin", "-loglevel", "error", "-i", str(archivo),
-         "-map", "0:v:0", "-c", "copy", "-f", "framecrc", "-"],
+         "-map", "0", "-c", "copy", "-f", "framecrc", "-"],
         stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
         errors="replace", creationflags=subprocess.CREATE_NO_WINDOW).stdout
-    base = re.search(r"^#tb 0: (\d+/\d+)", salida, re.M)
-    # pista, dts, pts, duración, ...
-    paquetes = re.findall(r"^0, *-?\d+, *(-?\d+), *(\d+),", salida, re.M)
-    if not base or not paquetes:
-        return 0.0, [0.0]
-    base = Fraction(base[1])
-    final = float(max(int(pts) + int(dura) for pts, dura in paquetes) * base)
-    # Desde 0: también cuenta lo que falte antes del primer fotograma.
-    tiempos = [0, *sorted(int(pts) for pts, _ in paquetes)]
-    return final, [float((b - a) * base) for a, b in pairwise(tiempos)]
+    bases = dict(re.findall(r"^#tb (\d+): (\d+/\d+)", salida, re.M))
+    tiempos = {}
+    for pista, tipo in re.findall(r"^#media_type (\d+): (\w+)", salida, re.M):
+        # pista, dts, pts, ...
+        marcas = re.findall(rf"^{pista}, *-?\d+, *(-?\d+),", salida, re.M)
+        tiempos[tipo] = sorted(float(int(pts) * Fraction(bases[pista])) for pts in marcas)
+    return tiempos
 
 
-def _comprobar_imagen(archivo: Path, duracion: int, al_final: bool, hls: bool) -> None:
-    """Lanza `ErrorUsuario` si al clip le falta imagen."""
-    final, esperas = _medir_imagen(archivo)
-    mayor = max(esperas)
-    # Con pocos fotogramas por segundo, o irregulares, el último puede quedar lejos del fin.
-    margen = MARGEN + mayor
-    if al_final:
-        # YouTube redondea la duración: puede faltar hasta 1 s.
-        margen = max(margen, min(1, duracion / 2))
-    # Solo en HLS se pierden trozos intermedios sin error; en lo demás, una pausa larga
-    # es del propio vídeo.
-    hueco = hls and mayor > HUECO_HLS and mayor > 5 * statistics.median(esperas)
-    if final < duracion - margen or hueco:
-        raise ErrorUsuario("El clip ha salido incompleto. Vuelve a intentarlo.")
+def _comprobar(archivo: Path, video: Fuente, audio: Fuente | None, duracion: int,
+               al_final: bool) -> None:
+    """Lanza `ErrorUsuario` si al clip le falta la imagen o un trozo de una fuente HLS.
+
+    En las fuentes directas, ffmpeg ya avisa de cualquier corte, y un vídeo normal puede
+    tener la imagen quieta o el sonido más corto. En HLS puede perder un trozo en silencio.
+    """
+    tiempos = _tiempos(archivo)
+    if not tiempos.get("video"):
+        raise ErrorUsuario("No hay ninguna imagen nueva en ese tramo. Prueba con otros tiempos.")
+    # YouTube redondea la duración: al final del vídeo puede faltar hasta 1 s.
+    fin = duracion - min(1, duracion / 2) if al_final else duracion
+
+    def esperas(tipo: str) -> list[float]:
+        """Tiempos entre paquetes seguidos, contando el inicio y el fin del clip."""
+        marcas = tiempos.get(tipo, [])
+        return [b - a for a, b in pairwise(sorted([0, *marcas, fin]))]
+
+    falta = False
+    if _es_hls(video):
+        # Con pocos fotogramas por segundo, las esperas largas son normales.
+        imagen = esperas("video")
+        falta = max(imagen) > max(HUECO_IMAGEN, 5 * statistics.median(imagen))
+    if _es_hls(audio or video) and (audio or "audio" in tiempos):
+        falta = falta or max(esperas("audio")) > HUECO_SONIDO
+    if falta:
+        raise ErrorUsuario(
+            "Al clip le falta un trozo de imagen o de sonido. Puede ser un fallo de conexión "
+            "o una pausa del propio vídeo. Vuelve a intentarlo y, si se repite, prueba con "
+            "otros tiempos.")
 
 
 def cortar(video: Fuente, audio: Fuente | None, inicio: int, fin: int, destino: Path,
@@ -163,7 +177,8 @@ def cortar(video: Fuente, audio: Fuente | None, inicio: int, fin: int, destino: 
     `avisar` recibe el progreso, de 0 a 1. El 1 no significa que el clip esté guardado:
     solo lo está cuando esta función termina sin excepción.
     Mientras se hace, el clip está en `PARCIALES`; si algo falla o se interrumpe, se borra.
-    Con `duracion_video` se admite que falte hasta 1 s si el clip llega al final del vídeo.
+    Con `duracion_video` se admite que a una fuente HLS le falte hasta 1 s si el clip llega
+    al final del vídeo.
     """
     if destino.exists():
         raise FileExistsError(f"Ya existe {destino}")
@@ -172,9 +187,8 @@ def cortar(video: Fuente, audio: Fuente | None, inicio: int, fin: int, destino: 
     parcial.parent.mkdir(parents=True, exist_ok=True)
     try:
         _ejecutar(orden_ffmpeg(video, audio, inicio, fin, parcial), duracion, avisar)
-        _comprobar_imagen(parcial, duracion,
-                          al_final=duracion_video is not None and fin >= duracion_video,
-                          hls=any(f and ".m3u8" in f.url for f in (video, audio)))
+        _comprobar(parcial, video, audio, duracion,
+                   al_final=duracion_video is not None and fin >= duracion_video)
         avisar(1.0)
         os.rename(parcial, destino)  # a diferencia de os.replace, en Windows no sobrescribe
     finally:
