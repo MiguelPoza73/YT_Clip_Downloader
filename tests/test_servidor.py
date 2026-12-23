@@ -29,7 +29,7 @@ class _Cliente(FlaskClient):
 
 @pytest.fixture
 def cola(tmp_path, monkeypatch):
-    def cortar(video, audio, inicio, fin, destino, avisar, *, duracion_video=None):
+    def cortar(video, audio, inicio, fin, destino, avisar, **_):
         destino.parent.mkdir(parents=True, exist_ok=True)
         destino.write_text("clip")
 
@@ -70,6 +70,7 @@ def test_pagina_y_ping(cliente):
     assert pagina.status_code == 200 and pagina.mimetype == "text/html"
     assert "Clips de YouTube" in pagina.text
     assert pagina.headers["Referrer-Policy"] == "strict-origin-when-cross-origin"
+    assert pagina.headers["Content-Security-Policy"] == "frame-ancestors 'none'"
     assert cliente.get("/index.html").status_code == 200
     assert cliente.get("/api/ping").json == {"app": "clips-youtube"}
 
@@ -183,6 +184,17 @@ def test_fallo_de_youtube(cliente, creados, monkeypatch, capsys, ruta, cuerpo):
     assert "Private video" in consola and "SECRETO" not in consola
 
 
+@pytest.mark.parametrize("fallo", [RuntimeError("Private video"), OSError("timed out")])
+def test_error_interno(cliente, cola, monkeypatch, capsys, fallo):
+    def fallar(*_):
+        raise fallo
+
+    monkeypatch.setattr(cola, "crear", fallar)
+    respuesta = cliente.post("/api/trabajos", json={"id": VIDEO.id, "clips": [CLIP]})
+    assert _error(respuesta, 500) == "Ha ocurrido un error interno. Vuelve a intentarlo."
+    assert str(fallo) in capsys.readouterr().err
+
+
 # Peticiones ajenas
 
 RUTAS = [("GET", "/"), ("GET", "/index.html"), ("GET", "/api/ping"), ("GET", "/api/trabajos/x"),
@@ -273,7 +285,7 @@ def ocupar():
     with ThreadingHTTPServer(("127.0.0.1", 0), type("Sitio", (_Sitio,), {})) as sitio:
         def _ocupar(respuesta):
             sitio.RequestHandlerClass.respuesta = respuesta
-            threading.Thread(target=sitio.serve_forever, daemon=True).start()
+            threading.Thread(target=sitio.serve_forever, args=(0.01,), daemon=True).start()
             return sitio.server_port
 
         yield _ocupar
@@ -304,3 +316,15 @@ def test_puerto_de_otro_programa(arrancar, ocupar, capsys, respuesta):
     assert (codigo, abiertas, servidos) == (1, [], [])
     assert parcial
     assert f"El puerto {puerto} está ocupado por otro programa" in capsys.readouterr().out
+
+
+def test_puerto_que_no_responde(arrancar, monkeypatch, capsys):
+    monkeypatch.setattr(arranque, "ESPERA_PING", 0.2)
+    with socket.create_server(("127.0.0.1", 0)) as mudo:
+        puerto = mudo.getsockname()[1]
+        codigo, abiertas, servidos, parcial = arrancar(puerto)
+    assert (codigo, abiertas, servidos) == (1, [], [])
+    assert parcial
+    texto = capsys.readouterr().out
+    assert f"El puerto {puerto} está ocupado y no responde" in texto
+    assert "otro programa" not in texto

@@ -1,4 +1,7 @@
 import _winapi
+import socket
+import subprocess
+import sys
 import threading
 import time
 import winreg
@@ -6,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from clips import trabajos, youtube
+from clips import corte, trabajos, youtube
 from clips.corte import PARCIALES
 from clips.reglas import ErrorUsuario
 from clips.trabajos import Cola, carpeta_destino
@@ -16,7 +19,7 @@ VIDEO = Video(id="aqz-KE-bpKQ", titulo="Conejo", duracion=634, alto=2160, fps=60
 FUENTES = (Fuente("https://v", {}), Fuente("https://a", {}))
 
 
-def _guardar(video, audio, inicio, fin, destino, avisar, *, duracion_video=None):
+def _guardar(video, audio, inicio, fin, destino, avisar, **_):
     """Hace de `cortar`: guarda un clip falso."""
     avisar(0.5)
     destino.parent.mkdir(parents=True, exist_ok=True)
@@ -166,7 +169,7 @@ def test_error_desconocido_se_traduce_y_se_registra_sin_direcciones(abrir, capsy
 def test_pide_las_direcciones_justo_antes_de_cada_corte(abrir, monkeypatch):
     pasos = []
 
-    def cortar(video, audio, inicio, fin, destino, avisar, *, duracion_video=None):
+    def cortar(video, audio, inicio, fin, destino, avisar, *, duracion_video, **_):
         pasos.append(("cortar", video, audio, inicio, fin, duracion_video))
 
     monkeypatch.setattr(youtube, "fuentes_clip", lambda id: pasos.append(id) or FUENTES)
@@ -179,7 +182,7 @@ def test_pide_las_direcciones_justo_antes_de_cada_corte(abrir, monkeypatch):
 def test_progreso_y_listo_solo_al_guardar(abrir):
     avisado, seguir = threading.Event(), threading.Event()
 
-    def cortar(video, audio, inicio, fin, destino, avisar, *, duracion_video=None):
+    def cortar(video, audio, inicio, fin, destino, avisar, **_):
         avisar(1.0)
         avisado.set()
         assert seguir.wait(5)
@@ -206,7 +209,7 @@ def test_tramos_repetidos_no_se_pisan(abrir, tmp_path):
 def test_nombre_ocupado_a_medio_corte(abrir, tmp_path):
     destinos = []
 
-    def cortar(video, audio, inicio, fin, destino, avisar, *, duracion_video=None):
+    def cortar(video, audio, inicio, fin, destino, avisar, **_):
         destinos.append(destino.name)
         if len(destinos) == 1:
             destino.write_text("de otro programa")
@@ -232,21 +235,85 @@ def test_trabajo_desconocido(abrir):
         abrir().estado("no-existe")
 
 
-def test_cerrar_interrumpe_el_corte_y_no_empieza_otro(abrir):
-    cortes, interrumpido = [], threading.Event()
+def test_cerrar_mata_un_ffmpeg_atascado_y_no_empieza_otro(abrir, tmp_path, monkeypatch):
+    procesos = []
 
-    def cortar(video, audio, inicio, fin, destino, avisar, *, duracion_video=None):
-        cortes.append(inicio)
-        try:
-            while True:
-                avisar(0.1)
-                time.sleep(0.005)
-        finally:
-            interrumpido.set()
+    class Popen(subprocess.Popen):
+        def __init__(self, *args, **opciones):
+            super().__init__(*args, **opciones)
+            procesos.append(self)
 
-    cola = abrir(cortar)
-    cola.crear(VIDEO, [(10, 12), (20, 22)])
-    _esperar(lambda: cortes)
+    monkeypatch.setattr(corte.subprocess, "Popen", Popen)
+    with socket.create_server(("127.0.0.1", 0)) as mudo:  # acepta conexiones y no contesta
+        fuente = Fuente(f"http://127.0.0.1:{mudo.getsockname()[1]}/v", {})
+        monkeypatch.setattr(youtube, "fuentes_clip", lambda id: (fuente, None))
+        cola = abrir(cortar=None)
+        trabajo = cola.crear(VIDEO, [(10, 12), (20, 22)])
+        mudo.settimeout(10)
+        conexion, _ = mudo.accept()  # ffmpeg ya está esperando la respuesta
+        with conexion:
+            [proceso] = procesos
+            assert proceso.poll() is None
+            inicio = time.monotonic()
+            cola.cerrar()
+            assert time.monotonic() - inicio < 2
+            assert proceso.poll() is not None
+    assert len(procesos) == 1
+    assert [c["error"] for c in cola.estado(trabajo)] == [None, None]
+    assert list((tmp_path / PARCIALES).iterdir()) == []
+    assert list(tmp_path.glob("*.mp4")) == []
+
+
+def test_cerrar_mientras_se_piden_las_direcciones_no_empieza_el_corte(abrir, monkeypatch):
+    pidiendo, seguir = threading.Event(), threading.Event()
+
+    def fuentes(id):
+        pidiendo.set()
+        assert seguir.wait(5)
+        return FUENTES
+
+    monkeypatch.setattr(youtube, "fuentes_clip", fuentes)
+    cortes = []
+    monkeypatch.setattr(corte, "_ejecutar", lambda *args: cortes.append(args))
+    cola = abrir(cortar=None)
+    trabajo = cola.crear(VIDEO, [(10, 12)])
+    assert pidiendo.wait(5)
+    threading.Timer(0.1, seguir.set).start()
     cola.cerrar()
-    assert interrumpido.is_set()
-    assert cortes == [10]
+    assert cortes == []
+    assert cola.estado(trabajo)[0]["error"] is None
+
+
+def test_una_consola_averiada_no_para_la_cola(abrir, monkeypatch):
+    class Averiada:
+        def write(self, _):
+            raise OSError("sin consola")
+
+        def flush(self):
+            raise OSError("sin consola")
+
+    def cortar(video, audio, inicio, *resto, **opciones):
+        if inicio == 10:
+            raise RuntimeError("fallo")
+        _guardar(video, audio, inicio, *resto, **opciones)
+
+    monkeypatch.setattr(sys, "stderr", Averiada())
+    cola = abrir(cortar)
+    clips = _terminar(cola, cola.crear(VIDEO, [(10, 12), (20, 22)]))
+    assert [c["estado"] for c in clips] == ["error", "listo"]
+
+
+def test_el_error_se_ve_aunque_falle_el_registro(abrir, monkeypatch):
+    vistos = []
+
+    def cortar(*_, **__):
+        raise RuntimeError("fallo")
+
+    monkeypatch.setattr(trabajos, "registrar",
+                        lambda e: vistos.append(cola.estado(trabajo[0])[0]["estado"]))
+    cola = abrir(cortar)
+    trabajo = []
+    with cola._cerrojo:  # el hilo no avanza hasta que se conoce el id del trabajo
+        trabajo.append(cola.crear(VIDEO, [(10, 12)]))
+    _esperar(lambda: vistos)
+    assert vistos == ["error"]

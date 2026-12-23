@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from clips import corte
-from clips.corte import PARCIALES, cortar, orden_ffmpeg
+from clips.corte import PARCIALES, Cancelado, cortar, orden_ffmpeg
 from clips.herramientas import ffmpeg
 from clips.reglas import ErrorUsuario
 from clips.youtube import Fuente, traducir_error
@@ -489,6 +489,53 @@ def test_interrupcion_para_ffmpeg(monkeypatch, servidor, muestra, tmp_path, exce
         cortar(servidor.fuente(muestra), None, 3, 7, destino, avisar)
     assert valores[0] < 1  # se interrumpió a medias, no al final
     assert len(procesos) == 1 and procesos[0].returncode not in (None, 0)
+    assert _sin_restos(destino)
+
+
+def test_cancelar_con_la_red_atascada(servidor, muestra_muda, tmp_path):
+    """Sin avances no se llama a `avisar`: la cancelación no puede depender de él."""
+    servidor.topes[muestra_muda.name] = muestra_muda.stat().st_size // 2
+    servidor.atascar = True
+    destino = tmp_path / "clip.mp4"
+    cancelar = threading.Event()
+    marcas = []
+
+    def cancelar_atascado():
+        parcial = destino.parent / PARCIALES / destino.name
+        limite = time.monotonic() + 10
+        while not parcial.exists() and time.monotonic() < limite:
+            time.sleep(0.01)
+        time.sleep(1)  # para que agote lo recibido
+        marcas.append((parcial.exists(), time.monotonic()))
+        cancelar.set()
+
+    threading.Thread(target=cancelar_atascado, daemon=True).start()
+    with pytest.raises(Cancelado):
+        cortar(servidor.fuente(muestra_muda), None, 3, 9, destino, _callar, cancelar=cancelar)
+    [(habia_parcial, momento)] = marcas
+    assert habia_parcial and time.monotonic() - momento < 2
+    assert _sin_restos(destino)
+
+
+def test_cancelar_antes_de_empezar(servidor, muestra, tmp_path):
+    cancelar = threading.Event()
+    cancelar.set()
+    destino = tmp_path / "clip.mp4"
+    with pytest.raises(Cancelado):
+        cortar(servidor.fuente(muestra), None, 3, 4, destino, _callar, cancelar=cancelar)
+    assert servidor.peticiones == [] and not destino.exists()
+
+
+def test_cancelar_en_el_ultimo_momento_no_guarda_el_clip(servidor, muestra, tmp_path):
+    cancelar = threading.Event()
+    destino = tmp_path / "clip.mp4"
+
+    def avisar(progreso):
+        if progreso == 1:
+            cancelar.set()
+
+    with pytest.raises(Cancelado):
+        cortar(servidor.fuente(muestra), None, 3, 4, destino, avisar, cancelar=cancelar)
     assert _sin_restos(destino)
 
 

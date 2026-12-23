@@ -37,6 +37,10 @@ _SIN_ABRIR = ("Error opening input: I/O error",
 _ERROR_CONEXION = "Se ha perdido la conexión con YouTube. Vuelve a intentarlo."
 
 
+class Cancelado(Exception):
+    """El corte se ha parado porque se pidió, no por un fallo."""
+
+
 def _entrada(fuente: Fuente, inicio: int) -> list[str]:
     opciones = []
     # ffmpeg rechaza estas opciones si la entrada no es http
@@ -64,10 +68,12 @@ def orden_ffmpeg(video: Fuente, audio: Fuente | None, inicio: int, fin: int,
             "-c:a", "aac", "-b:a", "256k", str(salida)]
 
 
-def _ejecutar(orden: list[str], duracion: int, avisar: Callable[[float], None]) -> None:
+def _ejecutar(orden: list[str], duracion: int, avisar: Callable[[float], None],
+              cancelar: threading.Event) -> None:
     """Ejecuta ffmpeg avisando del progreso.
 
-    Lo mata si algo interrumpe la espera o si el clip deja de avanzar.
+    Lo mata si algo interrumpe la espera, si el clip deja de avanzar o si se activa
+    `cancelar`, aunque ffmpeg esté atascado.
     """
     errores = []
     avance = time.monotonic()
@@ -75,6 +81,9 @@ def _ejecutar(orden: list[str], duracion: int, avisar: Callable[[float], None]) 
 
     def vigilar():
         while not terminado.wait(0.5):
+            if cancelar.is_set():
+                proceso.kill()
+                return
             if time.monotonic() - avance > ESPERA_AVANCE:
                 atascado.set()
                 proceso.kill()
@@ -106,6 +115,8 @@ def _ejecutar(orden: list[str], duracion: int, avisar: Callable[[float], None]) 
         finally:
             terminado.set()
             lector.join()
+    if cancelar.is_set():
+        raise Cancelado
     # Las direcciones van firmadas: fuera del mensaje.
     texto = re.sub(r"https?://\S+", "<dirección>", "".join(errores))
     cortada = (any(e in texto for e in _LECTURA_CORTADA)
@@ -174,7 +185,8 @@ def _comprobar(archivo: Path, video: Fuente, audio: Fuente | None, duracion: int
 
 
 def cortar(video: Fuente, audio: Fuente | None, inicio: int, fin: int, destino: Path,
-           avisar: Callable[[float], None], *, duracion_video: int | None = None) -> None:
+           avisar: Callable[[float], None], *, duracion_video: int | None = None,
+           cancelar: threading.Event | None = None) -> None:
     """Deja en `destino` el clip de `inicio` a `fin`; nunca sobrescribe.
 
     `avisar` recibe el progreso, de 0 a 1. El 1 no significa que el clip esté guardado:
@@ -182,17 +194,24 @@ def cortar(video: Fuente, audio: Fuente | None, inicio: int, fin: int, destino: 
     Mientras se hace, el clip está en `PARCIALES`; si algo falla o se interrumpe, se borra.
     Con `duracion_video` se admite que a una fuente HLS le falte hasta 1 s si el clip llega
     al final del vídeo.
+    Si se activa `cancelar`, para ffmpeg en menos de un segundo y lanza `Cancelado`.
     """
+    cancelar = cancelar or threading.Event()
+    if cancelar.is_set():
+        raise Cancelado
     if destino.exists():
         raise FileExistsError(f"Ya existe {destino}")
     duracion = fin - inicio
     parcial = destino.parent / PARCIALES / destino.name
     parcial.parent.mkdir(parents=True, exist_ok=True)
     try:
-        _ejecutar(orden_ffmpeg(video, audio, inicio, fin, parcial), duracion, avisar)
+        _ejecutar(orden_ffmpeg(video, audio, inicio, fin, parcial), duracion, avisar,
+                  cancelar)
         _comprobar(parcial, video, audio, duracion,
                    al_final=duracion_video is not None and fin >= duracion_video)
         avisar(1.0)
+        if cancelar.is_set():
+            raise Cancelado
         os.rename(parcial, destino)  # a diferencia de os.replace, en Windows no sobrescribe
     finally:
         # Si no se puede borrar, no debe tapar el error original; se limpia al arrancar.

@@ -11,16 +11,12 @@ from contextlib import suppress
 from pathlib import Path
 
 from clips import youtube
-from clips.corte import PARCIALES, cortar
+from clips.corte import PARCIALES, Cancelado, cortar
 from clips.reglas import nombre_clip, ruta_libre
 from clips.youtube import Video
 
 _DESCARGAS = "{374DE290-123F-4565-9164-39C4925E467B}"  # la carpeta Descargas en el registro
 _ESPERA_CIERRE = 4  # segundos; al cerrar la ventana, Windows solo da 5
-
-
-class _Cerrando(Exception):
-    """La aplicación se cierra: hay que dejar el clip a medias."""
 
 
 def carpeta_destino() -> Path:
@@ -39,8 +35,9 @@ def carpeta_destino() -> Path:
 def registrar(e: Exception) -> None:
     """Escribe el detalle técnico en la consola, sin las direcciones firmadas."""
     detalle = "".join(traceback.format_exception(e))
-    print(re.sub(r"(https?://|/videoplayback|/api/manifest/)\S+", "<dirección>", detalle),
-          end="", file=sys.stderr)
+    detalle = re.sub(r"(https?://|/videoplayback|/api/manifest/)\S+", "<dirección>", detalle)
+    with suppress(OSError):  # quedarse sin consola no debe parar nada
+        print(detalle, end="", file=sys.stderr)
 
 
 def _vaciar(parciales: Path) -> None:
@@ -106,18 +103,16 @@ class Cola:
             clip = pendiente[0]
             try:
                 self._sacar(*pendiente)
-            except _Cerrando:
+            except Cancelado:
                 return
             except Exception as e:
-                registrar(e)
                 self._cambiar(clip, estado="error", error=youtube.traducir_error(e))
+                registrar(e)
             else:
                 self._cambiar(clip, estado="listo", progreso=1.0)
 
     def _sacar(self, clip: dict, video: Video, inicio: int, fin: int) -> None:
         def avisar(progreso: float) -> None:
-            if self._cerrando.is_set():
-                raise _Cerrando  # `cortar` mata ffmpeg y borra el parcial
             self._cambiar(clip, progreso=progreso)
 
         self._cambiar(clip, estado="descargando")
@@ -129,7 +124,7 @@ class Cola:
             avisar(0.0)
             try:
                 return cortar(fuente_video, fuente_audio, inicio, fin, destino, avisar,
-                              duracion_video=video.duracion)
+                              duracion_video=video.duracion, cancelar=self._cerrando)
             except FileExistsError:
                 # Otro programa ha ocupado el nombre mientras tanto: se prueba con otro.
                 if not destino.exists():

@@ -13,6 +13,7 @@ from clips.servidor import crear_app
 from clips.trabajos import Cola, carpeta_destino
 
 PUERTO = 8756
+ESPERA_PING = 5  # segundos
 
 
 def _reservar(puerto: int) -> socket.socket | None:
@@ -30,12 +31,14 @@ def _reservar(puerto: int) -> socket.socket | None:
 
 
 def _ya_abierta(puerto: int) -> bool:
-    """Indica si quien ocupa el puerto es esta misma aplicación."""
-    conexion = http.client.HTTPConnection("127.0.0.1", puerto, timeout=5)
+    """Indica si quien ocupa el puerto es esta aplicación; `OSError` si no contesta."""
+    conexion = http.client.HTTPConnection("127.0.0.1", puerto, timeout=ESPERA_PING)
     try:
         conexion.request("GET", "/api/ping")
         return json.loads(conexion.getresponse().read()) == {"app": "clips-youtube"}
-    except (OSError, http.client.HTTPException, ValueError):
+    except OSError:
+        raise
+    except (http.client.HTTPException, ValueError):
         return False
     finally:
         conexion.close()
@@ -59,7 +62,13 @@ def main(puerto: int = PUERTO) -> int:
     # ventana de esta aplicación.
     zocalo = _reservar(puerto)
     if zocalo is None:
-        if _ya_abierta(puerto):
+        try:
+            abierta = _ya_abierta(puerto)
+        except OSError:
+            print(f"El puerto {puerto} está ocupado y no responde. "
+                  "Espera un momento y vuelve a intentarlo.")
+            return 1
+        if abierta:
             webbrowser.open(direccion)
             return 0
         print(f"El puerto {puerto} está ocupado por otro programa. "

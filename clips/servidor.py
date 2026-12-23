@@ -31,8 +31,8 @@ POST /api/carpeta
     200: {}; abre en Windows la carpeta de los clips.
 
 Los errores son siempre {"error": "texto para enseñar"}: 400 si lo pedido no es válido,
-403 si la petición viene de otra página, 404 si no existe, 502 si falla YouTube y 500 si no
-se puede abrir la carpeta.
+403 si la petición viene de otra página, 404 si no existe, 502 si falla YouTube y 500 si
+falla este programa o no se puede abrir la carpeta.
 """
 import os
 from dataclasses import asdict
@@ -43,8 +43,23 @@ from werkzeug.exceptions import HTTPException
 from clips import youtube
 from clips.reglas import ErrorUsuario, id_de_enlace, leer_tiempo, validar_tramo
 from clips.trabajos import Cola, registrar
+from clips.youtube import Video
 
 MAXIMO_CLIPS = 20
+
+
+class _ErrorYouTube(Exception):
+    """Fallo al consultar YouTube, con el texto ya traducido."""
+
+
+def _consultar(id: str) -> Video:
+    try:
+        return youtube.consultar(id)
+    except ErrorUsuario:
+        raise
+    except Exception as e:
+        registrar(e)
+        raise _ErrorYouTube(youtube.traducir_error(e)) from e
 
 
 def _campo(datos, nombre: str, tipo: type):
@@ -76,6 +91,8 @@ def crear_app(cola: Cola, puerto: int) -> Flask:
     def poner_cabeceras(respuesta):
         # El reproductor de YouTube necesita saber desde qué página se usa.
         respuesta.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        # Ninguna otra página puede mostrar esta dentro de un marco.
+        respuesta.headers["Content-Security-Policy"] = "frame-ancestors 'none'"
         return respuesta
 
     @app.errorhandler(Exception)
@@ -84,8 +101,10 @@ def crear_app(cola: Cola, puerto: int) -> Flask:
             return _error(str(e), 400)
         if isinstance(e, HTTPException):
             return _error("No existe." if e.code == 404 else "La petición no es válida.", e.code)
+        if isinstance(e, _ErrorYouTube):
+            return _error(str(e), 502)
         registrar(e)
-        return _error(youtube.traducir_error(e), 502)
+        return _error("Ha ocurrido un error interno. Vuelve a intentarlo.", 500)
 
     @app.get("/")
     def pagina():
@@ -98,7 +117,7 @@ def crear_app(cola: Cola, puerto: int) -> Flask:
     @app.post("/api/video")
     def video():
         enlace = _campo(request.get_json(), "enlace", str)
-        return asdict(youtube.consultar(id_de_enlace(enlace)))
+        return asdict(_consultar(id_de_enlace(enlace)))
 
     @app.post("/api/trabajos")
     def crear_trabajo():
@@ -110,7 +129,7 @@ def crear_app(cola: Cola, puerto: int) -> Flask:
         tramos = [(leer_tiempo(_campo(clip, "inicio", str)), leer_tiempo(_campo(clip, "fin", str)))
                   for clip in clips]
         # La duración la dice YouTube, no la página.
-        video = youtube.consultar(id)
+        video = _consultar(id)
         for inicio, fin in tramos:
             validar_tramo(inicio, fin, video.duracion)
         return {"trabajo": cola.crear(video, tramos)}
