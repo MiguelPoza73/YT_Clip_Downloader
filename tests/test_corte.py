@@ -1,0 +1,367 @@
+import re
+import subprocess
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from clips import corte
+from clips.corte import PARCIALES, cortar, orden_ffmpeg
+from clips.herramientas import ffmpeg
+from clips.reglas import ErrorUsuario
+from clips.youtube import Fuente, traducir_error
+
+TROZO = 16 * 1024
+
+
+def _ffmpeg(*args) -> str:
+    """Ejecuta ffmpeg y devuelve lo que escribe en stderr."""
+    return subprocess.run([str(ffmpeg()), "-hide_banner", "-nostdin", *map(str, args)],
+                          capture_output=True, text=True, encoding="utf-8",
+                          errors="replace").stderr
+
+
+def _crear(ruta, *args):
+    _ffmpeg(*args, ruta)
+    assert ruta.stat().st_size > 0
+    return ruta
+
+
+def _duracion(texto: str) -> float:
+    h, m, s = re.search(r"Duration: (\d+):(\d+):([\d.]+)", texto).groups()
+    return int(h) * 3600 + int(m) * 60 + float(s)
+
+
+def _psnr(clip, muestra, segundo: float) -> float:
+    """Parecido entre el primer fotograma del clip y el de la muestra en `segundo`."""
+    salida = _ffmpeg("-i", clip, "-ss", segundo, "-i", muestra,
+                     "-lavfi", "[0:v][1:v]psnr", "-frames:v", 1, "-f", "null", "-")
+    valor = re.search(r"PSNR.* average:(\S+)", salida).group(1)
+    return float(valor)
+
+
+class Servidor:
+    """Servidor local que atiende Range, como YouTube, y simula averías de red."""
+
+    def __init__(self, carpeta):
+        self.peticiones = []  # (archivo, primer byte, cabeceras)
+        self.pausa = 0  # segundos entre trozos
+        self.cortes = 0  # cuántas respuestas se cortan a la mitad
+        self.topes = {}  # archivo: byte del que nunca se pasa
+        self.atascar = False  # al llegar al tope, callar en vez de cerrar
+        self.rechazar_saltos = False  # 403 a todo lo que no empiece en 0
+        self.cerrando = threading.Event()
+        padre = self
+
+        class Manejador(BaseHTTPRequestHandler):
+            def do_GET(self):
+                nombre = self.path.strip("/")
+                archivo = carpeta / nombre
+                if not archivo.exists():
+                    self.send_error(403)
+                    return
+                datos = archivo.read_bytes()
+                rango = re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("Range", ""))
+                inicio = int(rango[1]) if rango else 0
+                fin = int(rango[2]) + 1 if rango and rango[2] else len(datos)
+                padre.peticiones.append((nombre, inicio, dict(self.headers)))
+                if padre.rechazar_saltos and inicio:
+                    self.send_error(403)
+                    return
+                self.send_response(206 if rango else 200)
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Length", str(fin - inicio))
+                if rango:
+                    self.send_header("Content-Range", f"bytes {inicio}-{fin - 1}/{len(datos)}")
+                self.end_headers()
+                tope = padre.topes.get(nombre, fin)
+                if padre.cortes:
+                    padre.cortes -= 1
+                    tope = (inicio + fin) // 2
+                try:
+                    for i in range(inicio, min(fin, tope), TROZO):
+                        self.wfile.write(datos[i:min(i + TROZO, fin, tope)])
+                        time.sleep(padre.pausa)
+                except ConnectionError:
+                    return  # ffmpeg ya tiene lo que quería
+                if tope < fin and padre.atascar:
+                    padre.cerrando.wait()
+
+            def log_message(self, *args):
+                pass
+
+        self.http = ThreadingHTTPServer(("127.0.0.1", 0), Manejador)
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+
+    def fuente(self, archivo, **cabeceras) -> Fuente:
+        return Fuente(f"http://127.0.0.1:{self.http.server_port}/{archivo.name}", cabeceras)
+
+    def cerrar(self):
+        self.cerrando.set()
+        self.http.shutdown()
+        self.http.server_close()
+
+
+@pytest.fixture(scope="session")
+def carpeta(tmp_path_factory):
+    return tmp_path_factory.mktemp("muestras")
+
+
+@pytest.fixture(scope="session")
+def muestra(carpeta):
+    """10 s con imagen y tono; fotogramas clave en 0 y 5."""
+    return _crear(carpeta / "muestra.mp4",
+                  "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=10",
+                  "-f", "lavfi", "-i", "sine=duration=10",
+                  "-c:v", "libx264", "-preset", "veryfast", "-crf", "10", "-pix_fmt", "yuv420p",
+                  "-g", "150", "-keyint_min", "150", "-sc_threshold", "0",
+                  "-c:a", "aac", "-movflags", "+faststart")
+
+
+@pytest.fixture(scope="session")
+def muestra_muda(carpeta, muestra):
+    return _crear(carpeta / "muda.mp4", "-i", muestra, "-an", "-c", "copy",
+                  "-movflags", "+faststart")
+
+
+@pytest.fixture(scope="session")
+def audio_51(carpeta):
+    """10 s en 5.1: silencio hasta el segundo 5 y tono después."""
+    return _crear(carpeta / "audio.m4a",
+                  "-f", "lavfi", "-i", "aevalsrc='if(gte(t,5),0.5*sin(2764*t),0)':d=10:s=48000",
+                  "-af", "pan=5.1|c0=c0|c1=c0|c2=c0|c3=c0|c4=c0|c5=c0",
+                  "-c:a", "aac", "-b:a", "384k", "-movflags", "+faststart")
+
+
+@pytest.fixture
+def servidor(carpeta):
+    s = Servidor(carpeta)
+    yield s
+    s.cerrar()
+
+
+@pytest.fixture
+def red_impaciente(monkeypatch):
+    """Esperas cortas para que las averías se prueben en segundos."""
+    monkeypatch.setattr(corte, "ESPERA_RED", 1)
+    monkeypatch.setattr(corte, "PAUSA_REINTENTO", 0)
+
+
+def _callar(_):
+    pass
+
+
+def _sin_restos(destino):
+    return not destino.exists() and list((destino.parent / PARCIALES).iterdir()) == []
+
+
+# --- orden ---
+
+def test_orden_con_audio_aparte(tmp_path):
+    orden = orden_ffmpeg(Fuente("https://v", {"A": "1", "B": "2"}), Fuente("https://a", {"C": "3"}),
+                         80, 125, tmp_path / "x.mp4")
+    primera, segunda = [i for i, o in enumerate(orden) if o == "-i"]
+    video, audio, salida = orden[:primera], orden[primera + 2:segunda], orden[segunda + 2:]
+    assert (orden[primera + 1], orden[segunda + 1]) == ("https://v", "https://a")
+    for entrada, cabeceras in ((video, "A: 1\r\nB: 2\r\n"), (audio, "C: 3\r\n")):
+        assert entrada[entrada.index("-ss") + 1] == "80"
+        assert entrada[entrada.index("-headers") + 1] == cabeceras
+        assert "-t" not in entrada
+    assert salida[salida.index("-t") + 1] == "45"
+    assert [salida[i + 1] for i, o in enumerate(salida) if o == "-map"] == ["0:v:0", "1:a:0"]
+    texto = " ".join(salida)
+    for opcion in ("-c:v libx264", "-crf 16", "-preset fast", "-pix_fmt yuv420p",
+                   "-c:a aac", "-b:a 256k"):
+        assert opcion in texto
+    assert orden[-1] == str(tmp_path / "x.mp4")
+
+
+def test_orden_sin_audio_aparte_usa_el_del_video_si_lo_hay(tmp_path):
+    orden = orden_ffmpeg(Fuente("https://v", {}), None, 0, 5, tmp_path / "x.mp4")
+    assert orden.count("-i") == 1
+    assert [orden[i + 1] for i, o in enumerate(orden) if o == "-map"] == ["0:v:0", "0:a:0?"]
+
+
+# --- clip bueno ---
+
+def test_corte_exacto(servidor, muestra, tmp_path):
+    destino = tmp_path / "Clip [0.03-0.07].mp4"
+    cortar(servidor.fuente(muestra), None, 3, 7, destino, _callar)
+    datos = _ffmpeg("-i", destino)
+    assert _duracion(datos) == pytest.approx(4.0, abs=0.1)
+    assert "640x360" in datos and "30 fps" in datos
+    assert "Video: h264" in datos and "yuv420p" in datos and "Audio: aac" in datos
+    assert list((tmp_path / PARCIALES).iterdir()) == []
+
+
+def test_primer_fotograma_correcto(servidor, muestra, tmp_path):
+    destino = tmp_path / "clip.mp4"
+    cortar(servidor.fuente(muestra), None, 3, 7, destino, _callar)
+    parecido = _psnr(destino, muestra, 3)
+    assert parecido > 35
+    # El fotograma siguiente se parece menos: la medida distingue un solo fotograma.
+    assert _psnr(destino, muestra, 3 + 1 / 30) < parecido - 3
+
+
+def test_salta_al_tramo_sin_leer_lo_anterior(servidor, muestra_muda, tmp_path):
+    destino = tmp_path / "clip.mp4"
+    cortar(servidor.fuente(muestra_muda), None, 7, 9, destino, _callar)
+    assert _duracion(_ffmpeg("-i", destino)) == pytest.approx(2.0, abs=0.1)
+    assert _psnr(destino, muestra_muda, 7) > 35
+    # El fotograma clave anterior está en el segundo 5, a mitad del archivo.
+    assert max(p[1] for p in servidor.peticiones) > muestra_muda.stat().st_size * 0.3
+
+
+def test_audio_aparte_sincronizado_y_con_sus_canales(servidor, muestra, audio_51, tmp_path):
+    destino = tmp_path / "clip.mp4"
+    # `muestra` ya lleva un tono continuo: si se usara ese audio, no habría silencio.
+    cortar(servidor.fuente(muestra), servidor.fuente(audio_51), 3, 7, destino, _callar)
+    datos = _ffmpeg("-i", destino)
+    assert _duracion(datos) == pytest.approx(4.0, abs=0.1)
+    assert datos.count("Audio:") == 1 and "5.1" in datos
+    silencio = _ffmpeg("-i", destino, "-af", "silencedetect=noise=-40dB:d=0.5",
+                       "-f", "null", "-")
+    # El tono empieza en el segundo 5 de la fuente: 2 s después del inicio del clip.
+    assert float(re.search(r"silence_end: ([\d.]+)", silencio)[1]) == pytest.approx(2.0, abs=0.05)
+
+
+def test_sin_audio(servidor, muestra_muda, tmp_path):
+    destino = tmp_path / "clip.mp4"
+    cortar(servidor.fuente(muestra_muda), None, 3, 7, destino, _callar)
+    datos = _ffmpeg("-i", destino)
+    assert "Video: h264" in datos and "Audio:" not in datos
+
+
+def test_envia_las_cabeceras_de_cada_fuente(servidor, muestra_muda, audio_51, tmp_path):
+    cortar(servidor.fuente(muestra_muda, **{"User-Agent": "del-video"}),
+           servidor.fuente(audio_51, **{"User-Agent": "del-audio"}),
+           0, 1, tmp_path / "clip.mp4", _callar)
+    agentes = {(nombre, cabeceras["User-Agent"]) for nombre, _, cabeceras in servidor.peticiones}
+    assert agentes == {("muda.mp4", "del-video"), ("audio.m4a", "del-audio")}
+
+
+def test_fuente_que_no_es_http(muestra, tmp_path):
+    destino = tmp_path / "clip.mp4"
+    cortar(Fuente(str(muestra), {"User-Agent": "x"}), None, 3, 4, destino, _callar)
+    assert _duracion(_ffmpeg("-i", destino)) == pytest.approx(1.0, abs=0.1)
+
+
+def test_progreso(servidor, muestra, tmp_path):
+    servidor.pausa = 0.03
+    valores = []
+    cortar(servidor.fuente(muestra), None, 3, 7, tmp_path / "clip.mp4", valores.append)
+    assert valores == sorted(set(valores))
+    assert 0 < valores[0] < 1 and valores[-1] == 1.0
+
+
+# --- fallos ---
+
+def test_fallo_no_deja_restos(servidor, carpeta, tmp_path):
+    destino = tmp_path / "clip.mp4"
+    with pytest.raises(RuntimeError, match="403") as error:
+        cortar(servidor.fuente(carpeta / "no-existe.mp4"), None, 3, 7, destino, _callar)
+    assert _sin_restos(destino)
+    # Las direcciones de YouTube van firmadas: no deben acabar en ningún registro.
+    assert "127.0.0.1" not in str(error.value)
+    assert "rechazado" in traducir_error(error.value)
+
+
+def test_rechazo_al_saltar_al_tramo(servidor, muestra_muda, tmp_path):
+    servidor.rechazar_saltos = True
+    destino = tmp_path / "clip.mp4"
+    with pytest.raises(RuntimeError) as error:
+        cortar(servidor.fuente(muestra_muda), None, 7, 9, destino, _callar)
+    assert "rechazado" in traducir_error(error.value)
+    assert _sin_restos(destino)
+
+
+def test_no_sobrescribe(servidor, muestra, tmp_path):
+    destino = tmp_path / "clip.mp4"
+    destino.write_bytes(b"anterior")
+    with pytest.raises(FileExistsError):
+        cortar(servidor.fuente(muestra), None, 3, 7, destino, _callar)
+    assert destino.read_bytes() == b"anterior"
+    assert servidor.peticiones == []
+
+
+def test_no_sobrescribe_si_el_destino_aparece_a_mitad(servidor, muestra, tmp_path):
+    destino = tmp_path / "clip.mp4"
+    with pytest.raises(FileExistsError):
+        cortar(servidor.fuente(muestra), None, 3, 7, destino,
+               lambda _: destino.write_bytes(b"ajeno"))
+    assert destino.read_bytes() == b"ajeno"
+    assert list((tmp_path / PARCIALES).iterdir()) == []
+
+
+@pytest.mark.parametrize("excepcion", [ValueError, KeyboardInterrupt])
+def test_interrupcion_para_ffmpeg(monkeypatch, servidor, muestra, tmp_path, excepcion):
+    procesos = []
+
+    class Popen(subprocess.Popen):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            procesos.append(self)
+
+    monkeypatch.setattr(corte.subprocess, "Popen", Popen)
+    servidor.pausa = 0.03
+    destino = tmp_path / "clip.mp4"
+    valores = []
+
+    def avisar(valor):
+        valores.append(valor)
+        raise excepcion
+
+    with pytest.raises(excepcion):
+        cortar(servidor.fuente(muestra), None, 3, 7, destino, avisar)
+    assert valores[0] < 1  # se interrumpió a medias, no al final
+    assert len(procesos) == 1 and procesos[0].returncode not in (None, 0)
+    assert _sin_restos(destino)
+
+
+def test_se_recupera_de_un_corte_de_red(servidor, muestra, tmp_path):
+    servidor.cortes = 1
+    destino = tmp_path / "clip.mp4"
+    cortar(servidor.fuente(muestra), None, 3, 9, destino, _callar)
+    assert servidor.cortes == 0
+    assert _duracion(_ffmpeg("-i", destino)) == pytest.approx(6.0, abs=0.1)
+
+
+@pytest.mark.parametrize("cortada", ["video", "audio"])
+def test_conexion_perdida_no_da_un_clip_corto(servidor, muestra_muda, audio_51, tmp_path,
+                                              red_impaciente, cortada):
+    archivo = {"video": muestra_muda, "audio": audio_51}[cortada]
+    servidor.topes[archivo.name] = archivo.stat().st_size // 2
+    destino = tmp_path / "clip.mp4"
+    with pytest.raises(ErrorUsuario, match="conexión"):
+        cortar(servidor.fuente(muestra_muda), servidor.fuente(audio_51), 3, 9, destino, _callar)
+    assert _sin_restos(destino)
+
+
+@pytest.mark.parametrize("parte", [0, 0.5])  # al abrir y a mitad de lectura
+def test_red_atascada_termina(servidor, muestra_muda, tmp_path, red_impaciente, parte):
+    servidor.topes[muestra_muda.name] = int(muestra_muda.stat().st_size * parte)
+    servidor.atascar = True
+    destino = tmp_path / "clip.mp4"
+    antes = time.monotonic()
+    with pytest.raises(ErrorUsuario, match="conexión"):
+        cortar(servidor.fuente(muestra_muda), None, 3, 9, destino, _callar)
+    assert time.monotonic() - antes < 15
+    assert _sin_restos(destino)
+
+
+def test_video_que_acaba_antes_es_un_error(muestra, tmp_path):
+    """ffmpeg termina bien, pero faltan segundos."""
+    destino = tmp_path / "clip.mp4"
+    with pytest.raises(ErrorUsuario, match="incompleto"):
+        cortar(Fuente(str(muestra), {}), None, 7, 14, destino, _callar)
+    assert _sin_restos(destino)
+
+
+def test_imagen_mas_corta_que_el_audio_es_un_error(carpeta, muestra_muda, audio_51, tmp_path):
+    """La duración del archivo sería correcta: hay que medir la imagen."""
+    corta = _crear(carpeta / "corta.mp4", "-i", muestra_muda, "-t", "6", "-c", "copy")
+    destino = tmp_path / "clip.mp4"
+    with pytest.raises(ErrorUsuario, match="incompleto"):
+        cortar(Fuente(str(corta), {}), Fuente(str(audio_51), {}), 3, 9, destino, _callar)
+    assert _sin_restos(destino)
