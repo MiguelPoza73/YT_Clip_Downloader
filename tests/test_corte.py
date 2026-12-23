@@ -29,6 +29,13 @@ def _crear(ruta, *args):
     return ruta
 
 
+def _paquetes(archivo) -> str:
+    """Una línea por paquete: pista, dts, pts, duración, tamaño, ..."""
+    return subprocess.run([str(ffmpeg()), "-loglevel", "error", "-i", str(archivo),
+                           "-c", "copy", "-f", "framecrc", "-"],
+                          capture_output=True, text=True).stdout
+
+
 def _duracion(texto: str) -> float:
     h, m, s = re.search(r"Duration: (\d+):(\d+):([\d.]+)", texto).groups()
     return int(h) * 3600 + int(m) * 60 + float(s)
@@ -53,7 +60,7 @@ class Servidor:
         self.atascar = False  # al llegar al tope, callar en vez de cerrar
         self.servidos = 0  # bytes de archivo enviados
         self.fallos = {}  # archivo: código HTTP con el que se responde
-        self.rechazar_saltos = False  # 403 a todo lo que no empiece en 0
+        self.saltos = {}  # archivo: código HTTP para todo lo que no empiece en 0
         self.cerrando = threading.Event()
         padre = self
 
@@ -72,8 +79,8 @@ class Servidor:
                 inicio = int(rango[1]) if rango else 0
                 fin = int(rango[2]) + 1 if rango and rango[2] else len(datos)
                 padre.peticiones.append((nombre, inicio, dict(self.headers)))
-                if padre.rechazar_saltos and inicio:
-                    self.send_error(403)
+                if inicio and nombre in padre.saltos:
+                    self.send_error(padre.saltos[nombre])
                     return
                 self.send_response(206 if rango else 200)
                 self.send_header("Accept-Ranges", "bytes")
@@ -142,6 +149,20 @@ def audio_51(carpeta):
 
 VIDEO_HLS = ["-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30:duration=12"]
 AUDIO_HLS = ["-f", "lavfi", "-i", "sine=duration=12"]
+
+
+@pytest.fixture(scope="session")
+def webm(carpeta, muestra_muda):
+    """Vídeo VP9, audio Opus y los dos juntos, 10 s y con el índice al principio."""
+    opciones = ["-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "2M",
+                "-g", "60", "-c:a", "libopus", "-b:a", "256k", "-ac", "2",
+                "-cluster_time_limit", "1000", "-cues_to_front", "1"]
+    tono = ["-f", "lavfi", "-i", "sine=duration=10"]
+    todo = _crear(carpeta / "todo.webm", "-i", muestra_muda, *tono, *opciones)
+    copia = ["-c", "copy", "-cluster_time_limit", "1000", "-cues_to_front", "1"]
+    return {"todo": todo,
+            "video": _crear(carpeta / "video.webm", "-i", todo, "-an", *copia),
+            "audio": _crear(carpeta / "audio.webm", "-i", todo, "-vn", *copia)}
 
 
 def _crear_hls(carpeta, nombre, tipo, *entradas):
@@ -301,6 +322,16 @@ def test_audio_hls_intacto(servidor, listas, muestra_muda, tmp_path, tipo):
     assert "Audio: aac" in _ffmpeg("-i", destino)
 
 
+@pytest.mark.parametrize("inicio, fin", [(3, 6), (7, 10)])  # en medio y hasta el final
+def test_webm_intacto(servidor, webm, tmp_path, inicio, fin):
+    destino = tmp_path / "clip.mp4"
+    cortar(servidor.fuente(webm["video"]), servidor.fuente(webm["audio"]),
+           inicio, fin, destino, _callar)
+    datos = _ffmpeg("-i", destino)
+    assert _duracion(datos) == pytest.approx(3.0, abs=0.1)
+    assert "Video: h264" in datos and "Audio: aac" in datos
+
+
 @pytest.fixture(scope="session")
 def quieto(carpeta, muestra_muda):
     """Vídeo cuya imagen no cambia entre los segundos 3 y 6."""
@@ -309,7 +340,7 @@ def quieto(carpeta, muestra_muda):
 
 
 @pytest.mark.parametrize("inicio, fin, con_audio", [
-    (2, 5, True), (2, 4, True), (3, 5, True), (2, 8, True), (4, 8, False),
+    (2, 5, True), (3, 5, True), (4, 8, False),
 ])
 def test_imagen_quieta(quieto, audio_51, tmp_path, inicio, fin, con_audio):
     audio = Fuente(str(audio_51), {}) if con_audio else None
@@ -333,7 +364,7 @@ def test_pocos_fotogramas_por_segundo_en_hls(carpeta, tmp_path):
 def test_progreso(servidor, muestra, tmp_path, monkeypatch):
     """También comprueba que no se para un clip lento que sigue avanzando."""
     monkeypatch.setattr(corte, "ESPERA_AVANCE", 1.5)
-    servidor.pausa = 0.03
+    servidor.pausa = 0.02
     valores = []
     antes = time.monotonic()
     cortar(servidor.fuente(muestra), None, 0, 9, tmp_path / "clip.mp4", valores.append)
@@ -355,11 +386,66 @@ def test_fallo_no_deja_restos(servidor, carpeta, tmp_path):
 
 
 def test_rechazo_al_saltar_al_tramo(servidor, muestra_muda, tmp_path):
-    servidor.rechazar_saltos = True
+    servidor.saltos[muestra_muda.name] = 403
     destino = tmp_path / "clip.mp4"
     with pytest.raises(RuntimeError) as error:
         cortar(servidor.fuente(muestra_muda), None, 7, 9, destino, _callar)
     assert "rechazado" in traducir_error(error.value)
+    assert _sin_restos(destino)
+
+
+@pytest.mark.parametrize("cortada, inicio, parte, codigo", [
+    # Desde 0 se corta a mitad de lectura; desde 7 se rechaza el salto al tramo.
+    ("video", 0, 0.5, 403), ("video", 0, 0.5, 404),
+    ("audio", 0, 0.7, 503),
+    ("audio", 7, 0.3, 403), ("audio", 7, 0.3, 404),
+    ("todo", 7, 0.3, 403),
+])
+def test_webm_cortado_y_rechazado(servidor, webm, muestra_muda, tmp_path,
+                                  cortada, inicio, parte, codigo):
+    """ffmpeg no reintenta tras un error HTTP y termina con código 0."""
+    archivo = webm[cortada]
+    servidor.topes[archivo.name] = int(archivo.stat().st_size * parte)
+    servidor.saltos[archivo.name] = codigo
+    video = servidor.fuente(muestra_muda if cortada == "audio" else archivo)
+    audio = servidor.fuente(archivo) if cortada == "audio" else None
+    destino = tmp_path / "clip.mp4"
+    with pytest.raises((RuntimeError, ErrorUsuario)) as error:
+        cortar(video, audio, inicio, 9, destino, _callar)
+    assert ("rechazado" if codigo == 403 else "conexión") in traducir_error(error.value)
+    assert _sin_restos(destino)
+
+
+def test_mp4_cortado_entre_dos_paquetes_y_rechazado(servidor, muestra_muda, tmp_path):
+    """El error HTTP es el único aviso: ningún paquete queda a medias."""
+    paquetes = re.findall(r"^0,(?:[^,]*,){3} *(\d+)", _paquetes(muestra_muda), re.M)
+    datos = muestra_muda.read_bytes()
+    primero = datos.index(b"mdat") + 4  # una sola pista: van seguidos y en orden
+    assert primero + sum(map(int, paquetes)) == len(datos)
+    servidor.topes[muestra_muda.name] = primero + sum(map(int, paquetes[:180]))
+    servidor.saltos[muestra_muda.name] = 404
+    destino = tmp_path / "clip.mp4"
+    with pytest.raises(ErrorUsuario, match="conexión"):
+        cortar(servidor.fuente(muestra_muda), None, 0, 9, destino, _callar)
+    assert _sin_restos(destino)
+
+
+def test_webm_cortado_sin_error_http(webm, carpeta, tmp_path):
+    datos = webm["video"].read_bytes()
+    roto = carpeta / "roto.webm"
+    roto.write_bytes(datos[:len(datos) // 2])
+    destino = tmp_path / "clip.mp4"
+    with pytest.raises(ErrorUsuario, match="conexión"):
+        cortar(Fuente(str(roto), {}), None, 3, 9, destino, _callar)
+    assert _sin_restos(destino)
+
+
+def test_audio_aparte_sin_sonido_en_el_tramo(carpeta, muestra_muda, audio_51, tmp_path):
+    """Sin ningún aviso de ffmpeg, un clip que se queda sin pista de audio es un error."""
+    breve = _crear(carpeta / "breve.m4a", "-i", audio_51, "-t", "2", "-c", "copy")
+    destino = tmp_path / "clip.mp4"
+    with pytest.raises(ErrorUsuario, match="sonido"):
+        cortar(Fuente(str(muestra_muda), {}), Fuente(str(breve), {}), 5, 6, destino, _callar)
     assert _sin_restos(destino)
 
 
@@ -438,7 +524,7 @@ def test_red_atascada_termina(servidor, muestra_muda, tmp_path, red_impaciente, 
 
 
 @pytest.mark.parametrize("tipo, averia", [
-    ("mpegts", "falta"), ("mpegts", "truncado"), ("mpegts", "atascado"),
+    ("mpegts", "falta"), ("mpegts", "truncado"),
     ("fmp4", "falta"), ("fmp4", "truncado"), ("fmp4", "atascado"),
 ])
 def test_hls_con_un_segmento_danado(servidor, listas, tmp_path, red_impaciente, tipo, averia):

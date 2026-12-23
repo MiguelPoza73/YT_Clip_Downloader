@@ -28,8 +28,10 @@ HUECO_SONIDO = 0.3
 
 # Si falta un trozo de la fuente, ffmpeg lo escribe pero termina con código 0.
 _LECTURA_CORTADA = ("Error during demuxing",
+                    "HTTP error",  # ffmpeg no reintenta: da la fuente por terminada
+                    "File ended prematurely",  # WebM a medias
                     "failed too many times, skipping",  # segmento HLS que no se abre
-                    "corrupt input packet")  # segmento HLS a medias
+                    "corrupt input packet")  # paquete a medias (HLS o MP4)
 _SIN_ABRIR = ("Error opening input: I/O error",
               "Error opening input: Error number -138")  # tiempo agotado
 _ERROR_CONEXION = "Se ha perdido la conexión con YouTube. Vuelve a intentarlo."
@@ -140,10 +142,11 @@ def _tiempos(archivo: Path) -> dict[str, list[float]]:
 
 def _comprobar(archivo: Path, video: Fuente, audio: Fuente | None, duracion: int,
                al_final: bool) -> None:
-    """Lanza `ErrorUsuario` si al clip le falta la imagen o un trozo de una fuente HLS.
+    """Lanza `ErrorUsuario` si al clip le falta una pista o un trozo de una fuente HLS.
 
-    En las fuentes directas, ffmpeg ya avisa de cualquier corte, y un vídeo normal puede
-    tener la imagen quieta o el sonido más corto. En HLS puede perder un trozo en silencio.
+    Los huecos solo se miran en HLS, donde ffmpeg puede perder un trozo sin avisar. En las
+    fuentes directas, los cortes conocidos dejan un aviso que ya trata `_ejecutar`, y un
+    vídeo normal puede tener la imagen quieta o el sonido más corto.
     """
     tiempos = _tiempos(archivo)
     if not tiempos.get("video"):
@@ -156,11 +159,11 @@ def _comprobar(archivo: Path, video: Fuente, audio: Fuente | None, duracion: int
         marcas = tiempos.get(tipo, [])
         return [b - a for a, b in pairwise(sorted([0, *marcas, fin]))]
 
-    falta = False
+    falta = bool(audio) and not tiempos.get("audio")
     if _es_hls(video):
         # Con pocos fotogramas por segundo, las esperas largas son normales.
         imagen = esperas("video")
-        falta = max(imagen) > max(HUECO_IMAGEN, 5 * statistics.median(imagen))
+        falta = falta or max(imagen) > max(HUECO_IMAGEN, 5 * statistics.median(imagen))
     if _es_hls(audio or video) and (audio or "audio" in tiempos):
         falta = falta or max(esperas("audio")) > HUECO_SONIDO
     if falta:
