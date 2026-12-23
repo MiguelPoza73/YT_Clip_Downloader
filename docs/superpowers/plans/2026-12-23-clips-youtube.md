@@ -15,7 +15,7 @@
 - Clips de entre 1 y 60 segundos, ambos incluidos. El fin no supera la duración del vídeo.
 - Tiempos válidos: `80`, `1:20`, `1:02:05`. Segundos enteros.
 - Mayor resolución y, a igualdad, más fotogramas por segundo. Nunca se escala la imagen.
-- Clips: MP4, H.264 `-crf 16 -preset fast -pix_fmt yuv420p`, AAC 256k, fuente SDR.
+- Clips: MP4, H.264 `-crf 16 -preset ultrafast -pix_fmt yuv420p`, AAC 256k, fuente SDR.
 - El vídeo completo no se descarga nunca, tampoco como solución de reserva.
 - Destino: `Descargas\Clips YouTube`. Nunca se sobrescribe.
 - Servidor solo en `127.0.0.1`. Textos y errores en español claro.

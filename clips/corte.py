@@ -45,7 +45,7 @@ def orden_ffmpeg(video: Fuente, audio: Fuente | None, inicio: int, fin: int,
     else:
         orden += ["-map", "0:v:0", "-map", "0:a:0?"]  # el vídeo puede llevar audio o no
     return [*orden, "-t", str(fin - inicio),
-            "-c:v", "libx264", "-crf", "16", "-preset", "fast", "-pix_fmt", "yuv420p",
+            "-c:v", "libx264", "-crf", "16", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "256k", str(salida)]
 
 

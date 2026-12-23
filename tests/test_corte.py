@@ -171,7 +171,7 @@ def test_orden_con_audio_aparte(tmp_path):
     assert salida[salida.index("-t") + 1] == "45"
     assert [salida[i + 1] for i, o in enumerate(salida) if o == "-map"] == ["0:v:0", "1:a:0"]
     texto = " ".join(salida)
-    for opcion in ("-c:v libx264", "-crf 16", "-preset fast", "-pix_fmt yuv420p",
+    for opcion in ("-c:v libx264", "-crf 16", "-preset ultrafast", "-pix_fmt yuv420p",
                    "-c:a aac", "-b:a 256k"):
         assert opcion in texto
     assert orden[-1] == str(tmp_path / "x.mp4")
