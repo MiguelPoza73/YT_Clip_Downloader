@@ -15,6 +15,11 @@ ORDEN = ["res", "fps"]
 _ACTUALIZAR = "Ejecuta actualizar.bat y vuelve a intentarlo."
 # (fragmentos del error de yt-dlp en minúsculas, mensaje); gana el primero que coincida
 _ERRORES = [
+    (("will begin", "premieres in"),
+     "Este estreno o directo todavía no ha empezado. "
+     "Vuelve a intentarlo cuando haya terminado."),
+    (("requested format is not available",),
+     "No hay ninguna versión de este vídeo que sirva para sacar clips."),
     (("private video",), "Este vídeo es privado."),
     (("confirm your age",),
      "Este vídeo tiene restricción de edad y YouTube obliga a iniciar sesión para verlo."),
@@ -26,6 +31,18 @@ _ERRORES = [
      f"YouTube ha pedido comprobar que no eres un robot. {_ACTUALIZAR}"),
     (("http error 403",), f"YouTube ha rechazado la petición. {_ACTUALIZAR}"),
 ]
+
+
+class _Silencio:
+    """Registro que calla a yt-dlp; los errores siguen llegando como excepción."""
+
+    def debug(self, mensaje):
+        pass
+
+    warning = error = debug
+
+
+_SILENCIO = _Silencio()
 
 
 @dataclass
@@ -50,6 +67,7 @@ def _extraer(id: str, formato: str) -> dict:
         "format_sort": ORDEN,
         "noplaylist": True,
         "quiet": True,
+        "logger": _SILENCIO,
         "js_runtimes": {"node": {}},
         "ffmpeg_location": str(herramientas.ffmpeg()),
     }
@@ -61,6 +79,15 @@ def _consultar_clip(id: str) -> dict:
     info = _extraer(id, FORMATO_CLIP)
     if info.get("is_live"):
         raise ErrorUsuario("Este vídeo está en directo. Podrás sacar clips cuando termine.")
+    if info.get("live_status") == "post_live":
+        raise ErrorUsuario("YouTube todavía está procesando este directo. "
+                           "Vuelve a intentarlo más tarde.")
+    # ffmpeg no puede saltar dentro de otros protocolos, como http_dash_segments
+    for f in info.get("requested_formats") or [info]:
+        protocolo = f["protocol"]
+        if protocolo not in ("http", "https") and not protocolo.startswith("m3u8"):
+            raise ErrorUsuario("YouTube no ofrece este vídeo en un formato que permita "
+                               "sacar clips. Vuelve a intentarlo más tarde.")
     return info
 
 

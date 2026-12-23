@@ -10,6 +10,9 @@ ID = "aqz-KE-bpKQ"
 def _simular(monkeypatch, info):
     """Sustituye la consulta a YouTube y devuelve las llamadas recibidas."""
     llamadas = []
+    # yt-dlp siempre informa el protocolo de cada formato elegido
+    for formato_elegido in info.get("requested_formats") or [info]:
+        formato_elegido.setdefault("protocol", "https")
 
     def extraer(id, formato):
         llamadas.append((id, formato))
@@ -31,6 +34,31 @@ def test_rechaza_directo(monkeypatch, funcion):
     _simular(monkeypatch, {"is_live": True, "title": "En vivo", "url": "https://v"})
     with pytest.raises(ErrorUsuario, match="directo"):
         funcion(ID)
+
+
+@pytest.mark.parametrize("funcion", [consultar, fuentes_clip])
+def test_rechaza_directo_recien_terminado(monkeypatch, funcion):
+    _simular(monkeypatch, {"is_live": False, "live_status": "post_live",
+                           "url": "https://v", "protocol": "http_dash_segments"})
+    with pytest.raises(ErrorUsuario, match="procesando.*más tarde"):
+        funcion(ID)
+
+
+@pytest.mark.parametrize("info", [
+    {"url": "https://v", "protocol": "http_dash_segments"},
+    {"requested_formats": [{"url": "https://v", "protocol": "https"},
+                           {"url": "https://a", "protocol": "http_dash_segments"}]},
+])
+def test_rechaza_protocolo_que_ffmpeg_no_puede_leer(monkeypatch, info):
+    _simular(monkeypatch, info)
+    with pytest.raises(ErrorUsuario, match="formato"):
+        fuentes_clip(ID)
+
+
+@pytest.mark.parametrize("protocolo", ["http", "https", "m3u8", "m3u8_native"])
+def test_admite_protocolos_que_ffmpeg_lee(monkeypatch, protocolo):
+    _simular(monkeypatch, {"url": "https://v", "protocol": protocolo})
+    assert fuentes_clip(ID) == (Fuente("https://v", {}), None)
 
 
 def test_vertical_es_1080p(monkeypatch):
@@ -78,6 +106,8 @@ def test_extraer_solo_consulta(monkeypatch, tmp_path):
     assert youtube._extraer(ID, youtube.FORMATO_CLIP) == {"id": ID}
     assert usado["url"] == f"https://www.youtube.com/watch?v={ID}"
     assert usado["download"] is False
+    registro = usado["opciones"].pop("logger")
+    assert registro is youtube._SILENCIO
     assert usado["opciones"] == {
         "format": youtube.FORMATO_CLIP,
         "format_sort": ["res", "fps"],
@@ -97,6 +127,34 @@ def test_extraer_solo_consulta(monkeypatch, tmp_path):
     ("algo raro", "actualizar.bat")])
 def test_traducir(crudo, parte):
     assert parte in traducir_error(Exception(crudo))
+
+
+@pytest.mark.parametrize("crudo,parte", [
+    ("Sign in to confirm you're not a bot", "robot"),
+    ("HTTP Error 403: Forbidden", "rechazado"),
+    ("This live event will begin in 3 days.", "todavía no ha empezado"),
+    ("Premieres in 5 hours", "todavía no ha empezado"),
+    ("Requested format is not available. Use --list-formats", "ninguna versión")])
+def test_traducir_con_mensaje_propio(crudo, parte):
+    mensaje = traducir_error(Exception(crudo))
+    assert parte in mensaje
+    # actualizar.bat no arregla un estreno ni la falta de formatos
+    assert ("actualizar.bat" in mensaje) == (parte in ("robot", "rechazado"))
+
+
+def test_yt_dlp_no_escribe_en_la_consola_y_conserva_el_error(monkeypatch, tmp_path, capsys):
+    def extraer_con_avisos(ydl, url, download=True):
+        ydl.to_screen("progreso")
+        ydl.report_warning("aviso")
+        ydl.report_error("Private video")
+
+    monkeypatch.setattr(youtube.yt_dlp.YoutubeDL, "extract_info", extraer_con_avisos)
+    monkeypatch.setattr(youtube.herramientas, "ffmpeg", lambda: tmp_path / "ffmpeg.exe")
+
+    with pytest.raises(youtube.yt_dlp.utils.DownloadError) as error:
+        youtube._extraer(ID, youtube.FORMATO_CLIP)
+    assert "privado" in traducir_error(error.value)
+    assert capsys.readouterr() == ("", "")
 
 
 def test_traducir_respeta_los_errores_propios():
