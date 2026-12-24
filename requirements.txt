@@ -1,4 +1,6 @@
-flask
-waitress
+# Fijas para que no cambien solas: clips/corte.py depende de los avisos exactos de este ffmpeg.
+# yt-dlp va sin fijar a posta: tiene que seguir los cambios de YouTube.
+flask==3.*
+waitress==3.*
 yt-dlp[default]
-imageio-ffmpeg
+imageio-ffmpeg==0.8.2

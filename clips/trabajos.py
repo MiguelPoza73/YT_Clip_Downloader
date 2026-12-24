@@ -12,8 +12,8 @@ from pathlib import Path
 
 from clips import youtube
 from clips.corte import PARCIALES, Cancelado, cortar
-from clips.reglas import nombre_clip, ruta_libre
-from clips.youtube import Video
+from clips.reglas import ErrorUsuario, nombre_clip, ruta_libre
+from clips.youtube import Fuentes, Video
 
 _DESCARGAS = "{374DE290-123F-4565-9164-39C4925E467B}"  # la carpeta Descargas en el registro
 _ESPERA_CIERRE = 4  # segundos; al cerrar la ventana, Windows solo da 5
@@ -49,6 +49,21 @@ def _vaciar(parciales: Path) -> None:
         for archivo in parciales.iterdir():
             with suppress(OSError):
                 archivo.unlink()
+
+
+def _calidad(datos: Video | Fuentes) -> tuple[int, int]:
+    """Sirve para comparar; si no se saben los fotogramas, cuentan como los mínimos."""
+    return datos.alto, datos.fps or 0
+
+
+def _pedir_fuentes(video: Video) -> Fuentes:
+    """Direcciones con al menos la calidad anunciada en `video`; si no, `ErrorUsuario`."""
+    for _ in range(2):  # a veces YouTube ofrece menos en una sola consulta
+        fuentes = youtube.fuentes_clip(video.id)
+        if _calidad(fuentes) >= _calidad(video):
+            return fuentes
+    raise ErrorUsuario("Ahora mismo YouTube ofrece este vídeo con menos calidad de la anunciada. "
+                       "Vuelve a intentarlo más tarde.")
 
 
 class Cola:
@@ -117,13 +132,13 @@ class Cola:
 
         self._cambiar(clip, estado="descargando")
         # Las direcciones caducan: se piden ahora y no al crear el trabajo.
-        fuente_video, fuente_audio = youtube.fuentes_clip(video.id)
+        fuentes = _pedir_fuentes(video)
         while True:
             destino = ruta_libre(self.carpeta, nombre_clip(video.titulo, inicio, fin), "mp4")
             self._cambiar(clip, nombre=destino.name)
             avisar(0.0)
             try:
-                return cortar(fuente_video, fuente_audio, inicio, fin, destino, avisar,
+                return cortar(fuentes.video, fuentes.audio, inicio, fin, destino, avisar,
                               duracion_video=video.duracion, cancelar=self._cerrando)
             except FileExistsError:
                 # Otro programa ha ocupado el nombre mientras tanto: se prueba con otro.

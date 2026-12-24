@@ -10,6 +10,7 @@ POST /api/video
     Entrada: {"enlace": "https://youtu.be/aqz-KE-bpKQ"}
     200: {"id": "aqz-KE-bpKQ", "titulo": "...", "duracion": 634, "alto": 2160, "fps": 60}
         `duracion` en segundos. `alto` es la dimensión menor: 2160 y 60 son "2160p60".
+        `fps` es null si no se sabe.
 
 POST /api/trabajos
     Entrada: {"id": "aqz-KE-bpKQ", "clips": [{"inicio": "1:20", "fin": "2:05"}, ...]}

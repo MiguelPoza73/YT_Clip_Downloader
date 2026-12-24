@@ -21,7 +21,8 @@ def test_consulta_real():
 def test_clip_real(tmp_path):
     destino = tmp_path / "clip.mp4"
     try:
-        cortar(*fuentes_clip(ID), 80, 85, destino, lambda _: None)
+        fuentes = fuentes_clip(ID)
+        cortar(fuentes.video, fuentes.audio, 80, 85, destino, lambda _: None)
         datos = subprocess.run([str(ffmpeg()), "-hide_banner", "-i", str(destino)],
                                capture_output=True, text=True, encoding="utf-8").stderr
         print(f"{destino.stat().st_size} bytes\n{datos}")

@@ -120,7 +120,7 @@ function mostrarVideo(nuevo) {
   // A partir de aquí, lo principal es descargar.
   $("cargar").classList.remove("principal");
   $("titulo").textContent = video.titulo;
-  $("datos").textContent = `${escribirTiempo(video.duracion)} · hasta ${video.alto}p${video.fps}`;
+  $("datos").textContent = `${escribirTiempo(video.duracion)} · hasta ${video.alto}p${video.fps ?? ""}`;
   escribir($("anuncio"), `Vídeo cargado: ${video.titulo}`);
   if (otro) {
     filas = [];

@@ -41,8 +41,10 @@ Obtener clips de vídeos de YouTube, de 1 minuto como máximo y con la máxima c
 
 ## Calidad
 
-- Siempre se eligen la mayor resolución y los mayores fotogramas por segundo que ofrezca YouTube, más su mejor audio. No se amplía ni se reduce la imagen.
+- Siempre se eligen la mayor resolución y los mayores fotogramas por segundo que ofrezca YouTube, más su mejor audio. No se amplía ni se reduce la imagen, y no se usan las versiones que YouTube amplía con IA.
+- Si al descargar YouTube ofrece menos calidad de la anunciada, se vuelve a consultar una vez y, si sigue igual, el clip falla con un aviso.
 - **Clips (propuesta):** corte exacto, recodificado a MP4 (H.264) con pérdida visualmente inapreciable. Solo se descarga el tramo; el vídeo completo no se descarga nunca, tampoco como solución de reserva. En vídeos HDR se usa la versión normal (SDR).
+- Tiempo medido en el PC donde se probó (4 núcleos), para un clip de 1 minuto: 250 s en 4K a 60 fps y 67 s en 1080p a 60 fps, sin contar la consulta.
 - La vista previa puede verse con menos calidad que el archivo descargado, porque es el reproductor de YouTube.
 
 ## Formas consideradas
@@ -53,8 +55,8 @@ Obtener clips de vídeos de YouTube, de 1 minuto como máximo y con la máxima c
 
 ## Cómo se construye (propuesta)
 
-- Python 3.13 (ya instalado) con un servidor pequeño, accesible solo desde tu PC, y una página sencilla.
-- yt-dlp para obtener las direcciones de vídeo y audio. Usa Node.js, ya instalado, para tratar con YouTube.
+- Python 3.12 o más nuevo (ya instalado) con un servidor pequeño, accesible solo desde tu PC, y una página sencilla.
+- yt-dlp para obtener las direcciones de vídeo y audio. Usa Node.js 22 o más nuevo, ya instalado, para tratar con YouTube.
 - ffmpeg propio del proyecto, sin depender de las copias que hay en carpetas de otros proyectos.
 - Todo se instala dentro de la carpeta del proyecto.
 - YouTube cambia a menudo y rompe las descargas: `actualizar.bat` pone yt-dlp al día.

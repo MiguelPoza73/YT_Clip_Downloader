@@ -13,10 +13,10 @@ from clips import corte, trabajos, youtube
 from clips.corte import PARCIALES
 from clips.reglas import ErrorUsuario
 from clips.trabajos import Cola, carpeta_destino
-from clips.youtube import Fuente, Video
+from clips.youtube import Fuente, Fuentes, Video
 
 VIDEO = Video(id="aqz-KE-bpKQ", titulo="Conejo", duracion=634, alto=2160, fps=60)
-FUENTES = (Fuente("https://v", {}), Fuente("https://a", {}))
+FUENTES = Fuentes(Fuente("https://v", {}), Fuente("https://a", {}), alto=2160, fps=60)
 
 
 def _guardar(video, audio, inicio, fin, destino, avisar, **_):
@@ -180,8 +180,59 @@ def test_pide_las_direcciones_justo_antes_de_cada_corte(abrir, monkeypatch):
     monkeypatch.setattr(youtube, "fuentes_clip", lambda id: pasos.append(id) or FUENTES)
     cola = abrir(cortar)
     _terminar(cola, cola.crear(VIDEO, [(10, 12), (20, 23)]))
-    assert pasos == [VIDEO.id, ("cortar", *FUENTES, 10, 12, 634),
-                     VIDEO.id, ("cortar", *FUENTES, 20, 23, 634)]
+    assert pasos == [VIDEO.id, ("cortar", FUENTES.video, FUENTES.audio, 10, 12, 634),
+                     VIDEO.id, ("cortar", FUENTES.video, FUENTES.audio, 20, 23, 634)]
+
+
+def _ofrecer(monkeypatch, *calidades) -> list:
+    """Cada consulta da la calidad siguiente; devuelve las que quedan por dar."""
+    quedan = [Fuentes(Fuente(f"https://v{alto}", {}), None, alto, fps) for alto, fps in calidades]
+    monkeypatch.setattr(youtube, "fuentes_clip", lambda id: quedan.pop(0))
+    return quedan
+
+
+@pytest.mark.parametrize("peor", [(360, 60), (2160, 30), (2160, None)])
+def test_con_menos_calidad_se_vuelve_a_consultar(abrir, monkeypatch, peor):
+    usadas = []
+
+    def cortar(video, *resto, **opciones):
+        usadas.append(video.url)
+        _guardar(video, *resto, **opciones)
+
+    quedan = _ofrecer(monkeypatch, peor, (2160, 60))
+    cola = abrir(cortar)
+    [clip] = _terminar(cola, cola.crear(VIDEO, [(10, 12)]))
+    assert clip["estado"] == "listo"
+    assert usadas == ["https://v2160"] and quedan == []
+
+
+def test_con_menos_calidad_dos_veces_no_se_guarda(abrir, monkeypatch, tmp_path):
+    quedan = _ofrecer(monkeypatch, (360, 30), (360, 30), (2160, 60))
+    cola = abrir()
+    clips = _terminar(cola, cola.crear(VIDEO, [(10, 12), (20, 22)]))
+    assert [c["estado"] for c in clips] == ["error", "listo"]
+    assert "menos calidad" in clips[0]["error"] and "más tarde" in clips[0]["error"]
+    assert quedan == []
+    assert [p.name for p in tmp_path.glob("*.mp4")] == ["Conejo [0.20-0.22].mp4"]
+
+
+@pytest.mark.parametrize("anunciado, ofrecido", [(None, None), (None, 30), (30, 60)])
+def test_con_la_misma_calidad_o_mas_no_se_repite_la_consulta(abrir, monkeypatch,
+                                                             anunciado, ofrecido):
+    quedan = _ofrecer(monkeypatch, (1080, ofrecido))
+    video = Video(id=VIDEO.id, titulo="Conejo", duracion=634, alto=1080, fps=anunciado)
+    cola = abrir()
+    assert _terminar(cola, cola.crear(video, [(10, 12)]))[0]["estado"] == "listo"
+    assert quedan == []
+
+
+def test_un_fallo_interno_no_pide_actualizar(abrir):
+    def cortar(*_, **__):
+        raise ZeroDivisionError("fallo")
+
+    cola = abrir(cortar)
+    [clip] = _terminar(cola, cola.crear(VIDEO, [(10, 12)]))
+    assert "interno" in clip["error"]
 
 
 def test_progreso_y_listo_solo_al_guardar(abrir):
@@ -251,7 +302,7 @@ def test_cerrar_mata_un_ffmpeg_atascado_y_no_empieza_otro(abrir, tmp_path, monke
     monkeypatch.setattr(corte.subprocess, "Popen", Popen)
     with socket.create_server(("127.0.0.1", 0)) as mudo:  # acepta conexiones y no contesta
         fuente = Fuente(f"http://127.0.0.1:{mudo.getsockname()[1]}/v", {})
-        monkeypatch.setattr(youtube, "fuentes_clip", lambda id: (fuente, None))
+        monkeypatch.setattr(youtube, "fuentes_clip", lambda id: Fuentes(fuente, None, alto=2160, fps=60))
         cola = abrir(cortar=None)
         trabajo = cola.crear(VIDEO, [(10, 12), (20, 22)])
         mudo.settimeout(10)

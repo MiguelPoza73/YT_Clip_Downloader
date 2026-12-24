@@ -6,7 +6,7 @@
 
 **Architecture:** Un servidor Flask, accesible solo desde el PC, sirve una página con el reproductor de YouTube. yt-dlp consulta el vídeo y da las direcciones de vídeo y audio, y ffmpeg lee solo el tramo y lo recodifica. Un único hilo procesa las descargas en orden.
 
-**Tech Stack:** Python 3.13, Flask, waitress, `yt-dlp[default]`, Node.js (ya instalado), ffmpeg (vía `imageio-ffmpeg`), pytest; HTML, CSS y JavaScript sin librerías.
+**Tech Stack:** Python 3.12 o más nuevo, Flask, waitress, `yt-dlp[default]`, Node.js 22 o más nuevo (ya instalado), ffmpeg (vía `imageio-ffmpeg`), pytest; HTML, CSS y JavaScript sin librerías.
 
 **Spec:** `docs/superpowers/specs/2026-12-23-clips-youtube-design.md`
 
@@ -59,7 +59,7 @@
 - `nombre_seguro(titulo: str) -> str`
 - `ruta_libre(carpeta: Path, nombre: str, ext: str) -> Path`
 
-- [ ] **Step 1: Preparar el entorno.** crear `.venv` con `python -m venv .venv`; instalar con `.venv\Scripts\python -m pip install -r requirements.txt pytest`. El repositorio Git ya existe. `requirements.txt`: `flask`, `waitress`, `yt-dlp[default]`, `imageio-ffmpeg`. `.gitignore`: `.venv/`, `bin/`, `__pycache__/`, `.pytest_cache/`. `pytest.ini` registra la marca `red` y la excluye por defecto (`addopts = -m "not red"`).
+- [ ] **Step 1: Preparar el entorno.** crear `.venv` con `python -m venv .venv`; instalar con `.venv\Scripts\python -m pip install -r requirements.txt pytest`. El repositorio Git ya existe. `requirements.txt`: `flask==3.*`, `waitress==3.*`, `imageio-ffmpeg==0.8.2` y `yt-dlp[default]` sin versión fija. `.gitignore`: `.venv/`, `bin/`, `__pycache__/`, `.pytest_cache/`. `pytest.ini` registra la marca `red` y la excluye por defecto (`addopts = -m "not red"`).
 
 - [ ] **Step 2: Escribir las pruebas**
 
@@ -115,18 +115,20 @@ def test_no_sobrescribe(tmp_path):
 - Consumes: `ErrorUsuario`
 - Produces:
   - `herramientas.ffmpeg() -> Path`: copia el binario de `imageio_ffmpeg.get_ffmpeg_exe()` a `bin/ffmpeg.exe` si falta.
-  - `@dataclass Video(id: str, titulo: str, duracion: int, alto: int, fps: int)`
+  - `@dataclass Video(id: str, titulo: str, duracion: int, alto: int, fps: int | None)`
   - `@dataclass Fuente(url: str, cabeceras: dict[str, str])`
+  - `@dataclass Fuentes(video: Fuente, audio: Fuente | None, alto: int, fps: int | None)`
   - `consultar(id: str) -> Video`
-  - `fuentes_clip(id: str) -> tuple[Fuente, Fuente | None]`: vídeo y audio; `None` si no hay audio o va incluido en el vídeo.
+  - `fuentes_clip(id: str) -> Fuentes`: el audio es `None` si no hay o va incluido en el vídeo.
   - `traducir_error(e: Exception) -> str`
   - Constantes `FORMATO_CLIP`, `ORDEN`
 
 Valores fijados:
 
 ```python
-FORMATO_CLIP = "bv*[dynamic_range=SDR]+ba/b[dynamic_range=SDR]/bv*[dynamic_range=SDR]"
-ORDEN = ["res", "fps"]
+_IMAGEN = "[dynamic_range=SDR][format_id!*=-sr]"  # "-sr": imagen ampliada por YouTube con IA
+FORMATO_CLIP = f"bv*{_IMAGEN}+ba/b{_IMAGEN}/bv*{_IMAGEN}"
+ORDEN = ["res", "fps", "lang"]
 # opciones comunes: noplaylist, quiet, js_runtimes={"node": {}}, ffmpeg_location=ffmpeg()
 ```
 
@@ -137,7 +139,7 @@ ORDEN = ["res", "fps"]
 ```python
 def test_rechaza_directo(monkeypatch):      # is_live=True -> ErrorUsuario con "directo"
 def test_vertical_es_1080p(monkeypatch):    # width=1080, height=1920 -> alto == 1080
-def test_sin_audio(monkeypatch):            # sin requested_formats, acodec="none" -> (fuente, None)
+def test_sin_audio(monkeypatch):            # sin requested_formats, acodec="none" -> audio None
 def test_video_y_audio(monkeypatch):        # requested_formats con 2 entradas -> ambas, con http_headers
 
 @pytest.mark.parametrize("crudo,parte", [
@@ -147,7 +149,7 @@ def test_video_y_audio(monkeypatch):        # requested_formats con 2 entradas -
     ("HTTP Error 403: Forbidden", "actualizar.bat"),
     ("getaddrinfo failed", "conexión"), ("No space left on device", "disco"),
     ("algo raro", "actualizar.bat")])
-def test_traducir(crudo, parte): assert parte in traducir_error(Exception(crudo))
+def test_traducir(crudo, parte): assert parte in traducir_error(DownloadError(crudo))
 ```
 
 - [ ] **Step 2: Ejecutarlas.** Esperado: fallan. **Step 3: Implementar.** **Step 4: Ejecutarlas.** Esperado: pasan.
@@ -174,7 +176,7 @@ Esta tarea confirma el mayor riesgo técnico: que ffmpeg pueda leer solo el tram
   - `orden_ffmpeg(video: Fuente, audio: Fuente | None, inicio: int, fin: int, salida: Path) -> list[str]`
   - `cortar(video, audio, inicio, fin, destino: Path, avisar: Callable[[float], None]) -> None` (progreso de 0 a 1)
 
-`cortar` escribe en `<carpeta de destino>/.parciales` y mueve el archivo con `os.replace` al terminar bien; si falla, borra su parcial. En `orden_ffmpeg`, `-ss` y `-headers` van antes de cada `-i`, y `-t` en la salida. El progreso sale de `-progress pipe:1`; stderr se lee sin bloquear y su final va en la excepción.
+`cortar` escribe en `<carpeta de destino>/.parciales` y mueve el archivo con `os.rename` al terminar bien, que en Windows no sobrescribe; si falla, borra su parcial. En `orden_ffmpeg`, `-ss` y `-headers` van antes de cada `-i`, y `-t` en la salida. El progreso sale de `-progress pipe:1`; stderr se lee sin bloquear y su final va en la excepción.
 
 - [ ] **Step 1: Pruebas sin red.** Un vídeo de muestra se genera con ffmpeg (`testsrc2`, 640x360, 30 fps, 10 s, tono de audio, fotogramas clave cada 5 s) y se sirve con `http.server` local. Los datos se miden leyendo la salida de `ffmpeg -i`.
 
@@ -252,7 +254,7 @@ Comportamiento:
 
 **Files:** Create: `iniciar.bat`, `actualizar.bat`, `LEEME.md`
 
-- [ ] **Step 1: Crear los `.bat`.** Ambos empiezan con `cd /d "%~dp0"` y dejan la ventana abierta si hay un error. `iniciar.bat` crea `.venv` e instala `requirements.txt` si falta, y ejecuta `.venv\Scripts\python -m clips`. `actualizar.bat` ejecuta `.venv\Scripts\python -m pip install -U "yt-dlp[default]"`. Si falta Python o Node, dicen cuál. Si `.venv` no existe y la ruta del proyecto supera 120 caracteres, `iniciar.bat` pide mover la carpeta a una ruta más corta y termina sin instalar nada.
+- [ ] **Step 1: Crear los `.bat`.** Ambos empiezan con `cd /d "%~dp0"` y dejan la ventana abierta si hay un error. `iniciar.bat` crea `.venv` e instala `requirements.txt` si falta, y ejecuta `.venv\Scripts\python -m clips`. `actualizar.bat` ejecuta `.venv\Scripts\python -m pip install -U "yt-dlp[default]"`. Si falta Python 3.12 o Node 22, o son más antiguos, dicen cuál. Si `.venv` no existe y la ruta del proyecto supera 120 caracteres, `iniciar.bat` pide mover la carpeta a una ruta más corta y termina sin instalar nada.
 - [ ] **Step 2: Escribir `LEEME.md`**: abrir, cerrar, dónde quedan los archivos, qué hacer si YouTube falla y uso con vídeos propios o con permiso. Máximo una página.
 - [ ] **Step 3: Comprobar desde cero**: copiar el proyecto sin `.venv` ni `bin` a una carpeta temporal de ruta corta con espacios en el nombre, ejecutar `iniciar.bat`, descargar un clip y ejecutar `actualizar.bat`. Una segunda ejecución de `iniciar.bat` abre la página sin error.
 - [ ] **Step 4: Ejecutar todo**: `pytest -q` y `pytest -m red -q`. Esperado: todo pasa.

@@ -21,6 +21,7 @@ ESPERA_AVANCE = 90  # segundos sin avanzar el clip antes de matar ffmpeg
 # red atascada). El límite que cuenta es ESPERA_AVANCE.
 ESPERA_RED = 20
 PAUSA_REINTENTO = 5  # ffmpeg reintenta tras 0, 1, 3... segundos, hasta este máximo
+REINTENTOS_SEGMENTO = 3  # en HLS, ffmpeg salta por defecto el segmento que falla una vez
 
 # Segundos sin imagen o sin sonido que delatan un trozo perdido en una fuente HLS
 HUECO_IMAGEN = 0.5
@@ -28,9 +29,9 @@ HUECO_SONIDO = 0.3
 
 # Si falta un trozo de la fuente, ffmpeg lo escribe pero termina con código 0.
 _LECTURA_CORTADA = ("Error during demuxing",
-                    "HTTP error",  # ffmpeg no reintenta: da la fuente por terminada
                     "File ended prematurely",  # WebM a medias
                     "failed too many times, skipping",  # segmento HLS que no se abre
+                    "Failed to open an initialization section",  # lo mismo con el inicial
                     "corrupt input packet")  # paquete a medias (HLS o MP4)
 _SIN_ABRIR = ("Error opening input: I/O error",
               "Error opening input: Error number -138")  # tiempo agotado
@@ -41,16 +42,29 @@ class Cancelado(Exception):
     """El corte se ha parado porque se pidió, no por un fallo."""
 
 
+def _es_hls(fuente: Fuente) -> bool:
+    return ".m3u8" in fuente.url
+
+
+def _es_http(fuente: Fuente) -> bool:
+    return fuente.url.startswith(("http://", "https://"))
+
+
 def _entrada(fuente: Fuente, inicio: int) -> list[str]:
     opciones = []
     # ffmpeg rechaza estas opciones si la entrada no es http
-    if fuente.url.startswith(("http://", "https://")):
-        cabeceras = "".join(f"{k}: {v}\r\n" for k, v in fuente.cabeceras.items())
-        opciones = ["-headers", cabeceras,
-                    "-rw_timeout", str(ESPERA_RED * 1_000_000),
-                    "-reconnect", "1",
-                    "-reconnect_on_network_error", "1",
-                    "-reconnect_delay_max", str(PAUSA_REINTENTO)]
+    if _es_http(fuente):
+        cabeceras = "\r\n".join(f"{k}: {v}" for k, v in fuente.cabeceras.items())
+        if _es_hls(fuente):
+            cabeceras += "\r\n"
+            opciones = ["-seg_max_retry", str(REINTENTOS_SEGMENTO)]
+        # En las directas falta a propósito el salto final: ffmpeg lo añade y lo avisa, y
+        # así `_directa_perdida` sabe qué conexiones son suyas.
+        opciones += ["-headers", cabeceras,
+                     "-rw_timeout", str(ESPERA_RED * 1_000_000),
+                     "-reconnect", "1",
+                     "-reconnect_on_network_error", "1",
+                     "-reconnect_delay_max", str(PAUSA_REINTENTO)]
     return [*opciones, "-ss", str(inicio), "-i", fuente.url]
 
 
@@ -68,9 +82,26 @@ def orden_ffmpeg(video: Fuente, audio: Fuente | None, inicio: int, fin: int,
             "-c:a", "aac", "-b:a", "256k", str(salida)]
 
 
-def _ejecutar(orden: list[str], duracion: int, avisar: Callable[[float], None],
-              cancelar: threading.Event) -> None:
-    """Ejecuta ffmpeg avisando del progreso.
+def _directa_perdida(texto: str, directas: int) -> bool:
+    """Indica si algún error HTTP de los avisos de ffmpeg es de una fuente directa.
+
+    Con esas, ffmpeg no reintenta: da la fuente por terminada. En HLS repite el segmento y,
+    si no lo consigue, deja otro aviso. `directas` es cuántas fuentes directas hay; si no
+    se reconocen todas, cualquier error cuenta como suyo.
+    """
+    conexion = r"^\[https? @ \w+\]"
+    suyas = set(re.findall(rf"({conexion}) No trailing CRLF", texto, re.M))
+    for linea in texto.splitlines():
+        if "HTTP error" in linea:
+            origen = re.match(conexion, linea)
+            if len(suyas) != directas or not origen or origen[0] in suyas:
+                return True
+    return False
+
+
+def _ejecutar(orden: list[str], directas: int, duracion: int,
+              avisar: Callable[[float], None], cancelar: threading.Event) -> None:
+    """Ejecuta ffmpeg avisando del progreso; `directas`, como en `_directa_perdida`.
 
     Lo mata si algo interrumpe la espera, si el clip deja de avanzar o si se activa
     `cancelar`, aunque ffmpeg esté atascado.
@@ -119,7 +150,7 @@ def _ejecutar(orden: list[str], duracion: int, avisar: Callable[[float], None],
         raise Cancelado
     # Las direcciones van firmadas: fuera del mensaje.
     texto = re.sub(r"https?://\S+", "<dirección>", "".join(errores))
-    cortada = (any(e in texto for e in _LECTURA_CORTADA)
+    cortada = (any(e in texto for e in _LECTURA_CORTADA) or _directa_perdida(texto, directas)
                or atascado.is_set() and proceso.returncode != 0)
     # Un rechazo de YouTube (403) no es un problema de conexión.
     rechazos = [linea for linea in texto.splitlines() if "HTTP error 403" in linea]
@@ -129,10 +160,6 @@ def _ejecutar(orden: list[str], duracion: int, avisar: Callable[[float], None],
         # El rechazo va aparte: los avisos posteriores podrían dejarlo fuera del final.
         final = "\n".join(rechazos[:1] + texto.splitlines()[-20:])
         raise RuntimeError(f"ffmpeg ha fallado (código {proceso.returncode}):\n{final}")
-
-
-def _es_hls(fuente: Fuente) -> bool:
-    return ".m3u8" in fuente.url
 
 
 def _tiempos(archivo: Path) -> dict[str, list[float]]:
@@ -205,8 +232,9 @@ def cortar(video: Fuente, audio: Fuente | None, inicio: int, fin: int, destino: 
     parcial = destino.parent / PARCIALES / destino.name
     parcial.parent.mkdir(parents=True, exist_ok=True)
     try:
-        _ejecutar(orden_ffmpeg(video, audio, inicio, fin, parcial), duracion, avisar,
-                  cancelar)
+        directas = sum(_es_http(f) and not _es_hls(f) for f in (video, audio) if f)
+        _ejecutar(orden_ffmpeg(video, audio, inicio, fin, parcial), directas, duracion,
+                  avisar, cancelar)
         _comprobar(parcial, video, audio, duracion,
                    al_final=duracion_video is not None and fin >= duracion_video)
         avisar(1.0)

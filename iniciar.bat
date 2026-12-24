@@ -7,18 +7,18 @@ cd /d "%~dp0" || goto parar
 set "falta="
 set "preparar="
 
-rem yt-dlp necesita Node siempre, no solo al instalar.
-call node --version >nul 2>nul || set "falta=1"
-if defined falta echo Falta Node.js. Instala la versión LTS desde https://nodejs.org
+rem yt-dlp necesita Node siempre, no solo al instalar. Si es anterior al 22, no lo usa y no avisa.
+call node -e "process.exit(parseInt(process.versions.node) < 22 ? 1 : 0)" >nul 2>nul || set "falta=1"
+if defined falta echo Falta Node.js 22 o más nuevo. Instala la versión LTS desde https://nodejs.org
 
 call :preparado || set "preparar=1"
 if not defined preparar goto comprobado
 rem El alias de Microsoft Store también se llama python, pero solo da un error.
-call python -c "import sys; sys.exit(sys.version_info < (3, 11))" >nul 2>nul
+call python -c "import sys; sys.exit(sys.version_info < (3, 12))" >nul 2>nul
 if not errorlevel 1 goto comprobado
 set "falta=1"
-echo Falta Python 3.11 o más nuevo. Instálalo desde https://www.python.org/downloads/
-echo y marca la casilla "Add python.exe to PATH" al empezar la instalación.
+echo Falta Python 3.12 o más nuevo. Instálalo desde https://www.python.org/downloads/
+echo y marca la casilla "Add python.exe to PATH", si aparece.
 
 :comprobado
 if not defined falta goto instalar
@@ -31,7 +31,11 @@ rem Mientras dura la llamada, este archivo abierto impide que otra ventana haga 
 set "estado=ocupado"
 call :preparar 9>.venv.lock
 del .venv.lock >nul 2>nul
-if %estado%==ocupado echo Otra ventana está preparando o actualizando el programa. Espera a que termine.
+if %estado%==ocupado (
+    echo Otra ventana está preparando o actualizando el programa, o no se puede escribir en
+    echo esta carpeta. Si hay otra ventana, espera a que termine; si no, mueve la carpeta a
+    echo otro sitio, por ejemplo dentro de Documentos.
+)
 if not %estado%==listo goto parar
 
 :abrir

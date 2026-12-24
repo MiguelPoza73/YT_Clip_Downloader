@@ -6,14 +6,14 @@ Saca trozos de hasta 1 minuto de un vídeo de YouTube, con la máxima calidad qu
 
 ## Antes de empezar
 
-- Instala [Python](https://www.python.org/downloads/) 3.11 o más nuevo, marcando la casilla "Add python.exe to PATH", y la versión LTS de [Node.js](https://nodejs.org).
+- Instala [Python](https://www.python.org/downloads/) 3.12 o más nuevo, marcando la casilla "Add python.exe to PATH" si aparece, y [Node.js](https://nodejs.org) 22 o más nuevo (vale la versión LTS).
 - Deja esta carpeta en una ruta corta, por ejemplo dentro de Documentos. Windows da errores con las rutas muy largas.
 
 ## Abrir y cerrar
 
 - **Abrir:** doble clic en `iniciar.bat`. Sale una ventana negra y se abre la página en el navegador. La primera vez tarda unos minutos, porque descarga lo que necesita.
 - **Cerrar:** cierra la ventana negra. Si hay un clip a medias, se pierde. Cerrar solo la página no apaga el programa.
-- Si cierras la página sin querer, vuelve a abrir `iniciar.bat`.
+- Si cierras la página sin querer, vuelve a abrir `iniciar.bat`. Ya no verás el progreso de los clips pedidos, pero se terminan y se guardan igualmente.
 
 ## Dónde quedan los clips
 
@@ -35,3 +35,5 @@ YouTube cambia a menudo y a veces deja de funcionar con el programa.
 3. Abre `iniciar.bat` y vuelve a intentarlo.
 
 Si sigue igual, espera unas horas o un día y repite los pasos: la solución puede tardar en salir. Los vídeos privados, con restricción de edad o en directo no funcionan.
+
+Si el programa no se abre o la instalación parece dañada, cierra la ventana negra, borra la carpeta `.venv` y abre `iniciar.bat`: lo prepara todo de nuevo.

@@ -8,7 +8,11 @@ rem El mismo archivo que usa iniciar.bat: nunca trabajan los dos a la vez.
 set "estado=ocupado"
 call :actualizar 9>.venv.lock
 del .venv.lock >nul 2>nul
-if %estado%==ocupado echo Otra ventana está preparando o actualizando el programa. Espera a que termine.
+if %estado%==ocupado (
+    echo Otra ventana está preparando o actualizando el programa, o no se puede escribir en
+    echo esta carpeta. Si hay otra ventana, espera a que termine; si no, mueve la carpeta a
+    echo otro sitio, por ejemplo dentro de Documentos.
+)
 
 :fin
 echo.
@@ -40,6 +44,7 @@ exit /b
 echo.
 ".venv\Scripts\python" -c "import yt_dlp.extractor.extractors, yt_dlp_ejs" >nul 2>nul
 if errorlevel 1 (
+    del ".venv\instalado.txt" >nul 2>nul
     echo La actualización ha fallado a medias. Abre iniciar.bat: volverá a instalarlo todo.
     exit /b
 )

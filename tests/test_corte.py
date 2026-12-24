@@ -3,6 +3,7 @@ import subprocess
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import pairwise
 
 import pytest
 
@@ -60,6 +61,7 @@ class Servidor:
         self.atascar = False  # al llegar al tope, callar en vez de cerrar
         self.servidos = 0  # bytes de archivo enviados
         self.fallos = {}  # archivo: código HTTP con el que se responde
+        self.una_vez = {}  # archivo: código HTTP solo para la primera petición
         self.saltos = {}  # archivo: código HTTP para todo lo que no empiece en 0
         self.cerrando = threading.Event()
         padre = self
@@ -73,6 +75,9 @@ class Servidor:
                     return
                 if nombre in padre.fallos:
                     self.send_error(padre.fallos[nombre])
+                    return
+                if nombre in padre.una_vez:
+                    self.send_error(padre.una_vez.pop(nombre))
                     return
                 datos = archivo.read_bytes()
                 rango = re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("Range", ""))
@@ -181,7 +186,8 @@ def listas(carpeta):
     """(contenido, tipo): (lista, segmento de 6 a 8 s)"""
     resultado = {}
     for tipo, ext in (("mpegts", "ts"), ("fmp4", "m4s")):
-        for contenido, entradas in (("todo", VIDEO_HLS + AUDIO_HLS), ("audio", AUDIO_HLS)):
+        for contenido, entradas in (("todo", VIDEO_HLS + AUDIO_HLS), ("video", VIDEO_HLS),
+                                    ("audio", AUDIO_HLS)):
             nombre = f"{contenido}-{tipo}"
             resultado[contenido, tipo] = (_crear_hls(carpeta, nombre, tipo, *entradas),
                                           carpeta / f"{nombre}-3.{ext}")
@@ -218,10 +224,10 @@ def test_orden_con_audio_aparte(tmp_path):
     primera, segunda = [i for i, o in enumerate(orden) if o == "-i"]
     video, audio, salida = orden[:primera], orden[primera + 2:segunda], orden[segunda + 2:]
     assert (orden[primera + 1], orden[segunda + 1]) == ("https://v", "https://a")
-    for entrada, cabeceras in ((video, "A: 1\r\nB: 2\r\n"), (audio, "C: 3\r\n")):
+    for entrada, cabeceras in ((video, "A: 1\r\nB: 2"), (audio, "C: 3")):
         assert entrada[entrada.index("-ss") + 1] == "80"
         assert entrada[entrada.index("-headers") + 1] == cabeceras
-        assert "-t" not in entrada
+        assert "-t" not in entrada and "-seg_max_retry" not in entrada
     assert salida[salida.index("-t") + 1] == "45"
     assert [salida[i + 1] for i, o in enumerate(salida) if o == "-map"] == ["0:v:0", "1:a:0"]
     texto = " ".join(salida)
@@ -229,6 +235,14 @@ def test_orden_con_audio_aparte(tmp_path):
                    "-c:a aac", "-b:a 256k"):
         assert opcion in texto
     assert orden[-1] == str(tmp_path / "x.mp4")
+
+
+def test_orden_con_hls_reintenta_los_segmentos(tmp_path):
+    orden = orden_ffmpeg(Fuente("https://v/lista.m3u8", {"A": "1"}), Fuente("https://a", {}),
+                         0, 5, tmp_path / "x.mp4")
+    assert orden.count("-seg_max_retry") == 1
+    assert orden.index("-seg_max_retry") < orden.index("-i")
+    assert orden[orden.index("-headers") + 1] == "A: 1\r\n"
 
 
 def test_orden_sin_audio_aparte_usa_el_del_video_si_lo_hay(tmp_path):
@@ -416,8 +430,18 @@ def test_webm_cortado_y_rechazado(servidor, webm, muestra_muda, tmp_path,
     assert _sin_restos(destino)
 
 
-def test_mp4_cortado_entre_dos_paquetes_y_rechazado(servidor, muestra_muda, tmp_path):
-    """El error HTTP es el único aviso: ningún paquete queda a medias."""
+@pytest.mark.parametrize("con_hls", [False, True])
+def test_mp4_cortado_entre_dos_paquetes_y_rechazado(servidor, listas, muestra_muda, tmp_path,
+                                                    con_hls):
+    """El error HTTP es el único aviso: ningún paquete queda a medias.
+
+    Con el audio por HLS, un error pasajero de ese audio no debe taparlo.
+    """
+    audio = None
+    if con_hls:
+        lista, segmento = listas["audio", "fmp4"]
+        servidor.una_vez[segmento.name] = 503
+        audio = servidor.fuente(lista)
     paquetes = re.findall(r"^0,(?:[^,]*,){3} *(\d+)", _paquetes(muestra_muda), re.M)
     datos = muestra_muda.read_bytes()
     primero = datos.index(b"mdat") + 4  # una sola pista: van seguidos y en orden
@@ -426,7 +450,8 @@ def test_mp4_cortado_entre_dos_paquetes_y_rechazado(servidor, muestra_muda, tmp_
     servidor.saltos[muestra_muda.name] = 404
     destino = tmp_path / "clip.mp4"
     with pytest.raises(ErrorUsuario, match="conexión"):
-        cortar(servidor.fuente(muestra_muda), None, 0, 9, destino, _callar)
+        cortar(servidor.fuente(muestra_muda), audio, 0, 9, destino, _callar)
+    assert servidor.una_vez == {}
     assert _sin_restos(destino)
 
 
@@ -593,6 +618,77 @@ def test_hls_con_un_segmento_rechazado(servidor, listas, tmp_path):
     destino = tmp_path / "clip.mp4"
     with pytest.raises(RuntimeError) as error:
         cortar(servidor.fuente(lista), None, 5, 9, destino, _callar)
+    assert "rechazado" in traducir_error(error.value)
+    assert _sin_restos(destino)
+
+
+@pytest.mark.parametrize("contenido, codigo", [
+    ("todo", 503), ("todo", 403), ("video", 503), ("audio", 403),
+])
+def test_hls_se_recupera_de_un_error_http(servidor, listas, muestra_muda, webm, tmp_path,
+                                          contenido, codigo):
+    """Todo por HLS, o solo el vídeo o el audio y lo otro directo."""
+    lista, segmento = listas[contenido, "fmp4" if contenido == "audio" else "mpegts"]
+    servidor.una_vez[segmento.name] = codigo
+    fuentes = {"todo": (lista, None), "video": (lista, webm["audio"]),
+               "audio": (muestra_muda, lista)}[contenido]
+    destino = tmp_path / "clip.mp4"
+    cortar(*(f and servidor.fuente(f) for f in fuentes), 5, 9, destino, _callar)
+    assert servidor.una_vez == {}
+    tiempos = corte._tiempos(destino)
+    # Con imagen y sonido en la misma lista, el primer fotograma cae antes del inicio.
+    assert len(tiempos["video"]) >= 119
+    for marcas in tiempos.values():
+        assert marcas[0] < 0.1 and marcas[-1] > 3.9
+        assert max(b - a for a, b in pairwise(marcas)) < 0.1
+
+
+@pytest.mark.parametrize("codigo, parte", [(403, "rechazado"), (503, "conexión")])
+def test_error_http_de_la_fuente_directa_junto_a_uno_pasajero_de_hls(
+        servidor, listas, webm, tmp_path, codigo, parte):
+    lista, segmento = listas["video", "mpegts"]
+    servidor.una_vez[segmento.name] = 503
+    archivo = webm["audio"]
+    servidor.topes[archivo.name] = int(archivo.stat().st_size * 0.7)
+    servidor.saltos[archivo.name] = codigo
+    destino = tmp_path / "clip.mp4"
+    with pytest.raises((RuntimeError, ErrorUsuario)) as error:
+        cortar(servidor.fuente(lista), servidor.fuente(archivo), 0, 9, destino, _callar)
+    assert parte in traducir_error(error.value)
+    assert servidor.una_vez == {}
+    assert _sin_restos(destino)
+
+
+DIRECTA = "[https @ 0a] No trailing CRLF found in HTTP header. Adding it.\n"
+
+
+@pytest.mark.parametrize("texto, directas, perdida", [
+    ("[https @ 0b] HTTP error 503 Service Unavailable\n", 0, False),
+    (DIRECTA + "[https @ 0b] HTTP error 503 Service Unavailable\n", 1, False),
+    (DIRECTA + "[https @ 0a] HTTP error 503 Service Unavailable\n", 1, True),
+    # Si ffmpeg cambia sus avisos y no se sabe de quién es el error, se da por perdida.
+    ("[https @ 0b] HTTP error 503 Service Unavailable\n", 1, True),
+    ("HTTP error 503 Service Unavailable\n", 0, True),
+    (DIRECTA, 1, False),
+])
+def test_de_que_fuente_es_un_error_http(texto, directas, perdida):
+    assert corte._directa_perdida(texto, directas) is perdida
+
+
+def test_hls_con_el_segmento_inicial_rechazado_tras_el_salto(servidor, listas, tmp_path):
+    """ffmpeg lo pide al abrir y otra vez al saltar; sin él no lee ningún segmento."""
+    inicial = "todo-fmp4-inicial.mp4"
+
+    class Peticiones(list):
+        def append(self, peticion):
+            super().append(peticion)
+            if peticion[0] == inicial:
+                servidor.fallos[inicial] = 403
+
+    servidor.peticiones = Peticiones()
+    destino = tmp_path / "clip.mp4"
+    with pytest.raises(RuntimeError) as error:
+        cortar(servidor.fuente(listas["todo", "fmp4"][0]), None, 5, 9, destino, _callar)
     assert "rechazado" in traducir_error(error.value)
     assert _sin_restos(destino)
 

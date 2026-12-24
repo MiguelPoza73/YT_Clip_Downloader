@@ -12,7 +12,7 @@ from clips import __main__ as arranque
 from clips import servidor, trabajos, youtube
 from clips.servidor import crear_app
 from clips.trabajos import Cola
-from clips.youtube import Fuente, Video
+from clips.youtube import Fuente, Fuentes, Video
 
 PUERTO = 8756
 VIDEO = Video(id="aqz-KE-bpKQ", titulo="Conejo", duracion=634, alto=2160, fps=60)
@@ -34,7 +34,8 @@ def cola(tmp_path, monkeypatch):
         destino.write_text("clip")
 
     monkeypatch.setattr(youtube, "consultar", lambda id: VIDEO)
-    monkeypatch.setattr(youtube, "fuentes_clip", lambda id: (Fuente("https://v", {}), None))
+    monkeypatch.setattr(youtube, "fuentes_clip", lambda id: Fuentes(Fuente("https://v", {}), None,
+                                                                  alto=2160, fps=60))
     monkeypatch.setattr(trabajos, "cortar", cortar)
     cola = Cola(tmp_path / "Clips YouTube")
     yield cola

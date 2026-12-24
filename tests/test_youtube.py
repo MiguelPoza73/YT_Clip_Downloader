@@ -1,8 +1,9 @@
 import pytest
+from yt_dlp.utils import DownloadError, YoutubeDLError
 
 from clips import youtube
 from clips.reglas import ErrorUsuario
-from clips.youtube import Fuente, Video, consultar, fuentes_clip, traducir_error
+from clips.youtube import Fuente, Fuentes, Video, consultar, fuentes_clip, traducir_error
 
 ID = "aqz-KE-bpKQ"
 
@@ -10,6 +11,7 @@ ID = "aqz-KE-bpKQ"
 def _simular(monkeypatch, info):
     """Sustituye la consulta a YouTube y devuelve las llamadas recibidas."""
     llamadas = []
+    info = {"width": 1920, "height": 1080, "fps": 30, **info}
     # yt-dlp siempre informa el protocolo de cada formato elegido
     for formato_elegido in info.get("requested_formats") or [info]:
         formato_elegido.setdefault("protocol", "https")
@@ -27,6 +29,14 @@ def test_consulta_devuelve_los_datos_del_formato_elegido(monkeypatch):
                                       "width": 3840, "height": 2160, "fps": 59.94})
     assert consultar(ID) == Video(id=ID, titulo="Conejo", duracion=634, alto=2160, fps=60)
     assert llamadas == [(ID, youtube.FORMATO_CLIP)]
+
+
+def test_sin_dato_de_fotogramas(monkeypatch):
+    """yt-dlp da `None` cuando YouTube dice 1 fps o menos."""
+    _simular(monkeypatch, {"title": "Diapositivas", "duration": 60, "url": "https://v",
+                           "fps": None})
+    assert consultar(ID).fps is None
+    assert fuentes_clip(ID).fps is None
 
 
 @pytest.mark.parametrize("funcion", [consultar, fuentes_clip])
@@ -58,7 +68,7 @@ def test_rechaza_protocolo_que_ffmpeg_no_puede_leer(monkeypatch, info):
 @pytest.mark.parametrize("protocolo", ["http", "https", "m3u8", "m3u8_native"])
 def test_admite_protocolos_que_ffmpeg_lee(monkeypatch, protocolo):
     _simular(monkeypatch, {"url": "https://v", "protocol": protocolo})
-    assert fuentes_clip(ID) == (Fuente("https://v", {}), None)
+    assert fuentes_clip(ID) == Fuentes(Fuente("https://v", {}), None, alto=1080, fps=30)
 
 
 def test_vertical_es_1080p(monkeypatch):
@@ -70,16 +80,18 @@ def test_vertical_es_1080p(monkeypatch):
 def test_sin_audio(monkeypatch):
     _simular(monkeypatch, {"url": "https://v", "acodec": "none",
                            "http_headers": {"User-Agent": "x"}})
-    assert fuentes_clip(ID) == (Fuente("https://v", {"User-Agent": "x"}), None)
+    assert fuentes_clip(ID) == Fuentes(Fuente("https://v", {"User-Agent": "x"}), None,
+                                       alto=1080, fps=30)
 
 
 def test_video_y_audio(monkeypatch):
     llamadas = _simular(monkeypatch, {"requested_formats": [
         {"url": "https://v", "http_headers": {"User-Agent": "v"}},
         {"url": "https://a", "http_headers": {"User-Agent": "a"}},
-    ]})
-    assert fuentes_clip(ID) == (Fuente("https://v", {"User-Agent": "v"}),
-                                Fuente("https://a", {"User-Agent": "a"}))
+    ], "width": 3840, "height": 2160, "fps": 59.94})
+    assert fuentes_clip(ID) == Fuentes(Fuente("https://v", {"User-Agent": "v"}),
+                                       Fuente("https://a", {"User-Agent": "a"}),
+                                       alto=2160, fps=60)
     assert llamadas == [(ID, youtube.FORMATO_CLIP)]
 
 
@@ -110,13 +122,68 @@ def test_extraer_solo_consulta(monkeypatch, tmp_path):
     assert registro is youtube._SILENCIO
     assert usado["opciones"] == {
         "format": youtube.FORMATO_CLIP,
-        "format_sort": ["res", "fps"],
+        "format_sort": ["res", "fps", "lang"],
         "noplaylist": True,
         "quiet": True,
         "js_runtimes": {"node": {}},
         "ffmpeg_location": str(tmp_path / "ffmpeg.exe"),
     }
 
+
+# Elección de formatos, con el selector de yt-dlp y formatos inventados
+
+def _video(id, alto, fps=30, **datos):
+    return {"format_id": id, "url": f"https://{id}", "ext": "mp4", "vcodec": "avc1",
+            "acodec": "none", "width": alto * 16 // 9, "height": alto, "fps": fps,
+            "dynamic_range": "SDR", **datos}
+
+
+def _audio(id, idioma, canales, **datos):
+    return {"format_id": id, "url": f"https://{id}", "ext": "m4a", "vcodec": "none",
+            "acodec": "mp4a.40.2", "language_preference": idioma, "audio_channels": canales,
+            **datos}
+
+
+# El orden que añade el extractor de YouTube: por sí solo, pone los canales antes del idioma.
+ORDEN_YOUTUBE = ("quality", "res", "fps", "hdr:12", "source", "vcodec", "channels", "acodec",
+                 "lang", "proto")
+
+
+def _elegir(monkeypatch, *formatos) -> list[str]:
+    def extraer(ydl, url, download=True):
+        return ydl.process_ie_result({"id": ID, "title": "x", "extractor": "youtube",
+                                      "formats": list(formatos),
+                                      "_format_sort_fields": ORDEN_YOUTUBE}, download=False)
+
+    monkeypatch.setattr(youtube.yt_dlp.YoutubeDL, "extract_info", extraer)
+    info = youtube._extraer(ID, youtube.FORMATO_CLIP)
+    return [f["format_id"] for f in info.get("requested_formats") or [info]]
+
+
+def test_el_audio_original_gana_a_un_doblaje_con_mas_canales(monkeypatch):
+    assert _elegir(monkeypatch, _video("v", 1080), _audio("original", 10, 2, tbr=128),
+                   _audio("doblaje", -1, 6, tbr=384)) == ["v", "original"]
+
+
+def test_del_idioma_original_se_elige_el_mejor_audio(monkeypatch):
+    assert _elegir(monkeypatch, _video("v", 1080), _audio("estereo", 10, 2, tbr=128),
+                   _audio("envolvente", 10, 6, tbr=384)) == ["v", "envolvente"]
+
+
+def test_no_se_elige_la_imagen_ampliada_por_ia(monkeypatch):
+    # yt-dlp numera los identificadores repetidos: 399-sr-0, 399-sr-1.
+    assert _elegir(monkeypatch, _video("134", 360), _video("399-sr", 1080),
+                   _video("401-sr", 2160), _video("401-sr", 2160, tbr=1),
+                   _audio("a", 10, 2)) == ["134", "a"]
+
+
+def test_no_se_elige_la_imagen_ampliada_con_audio_incluido(monkeypatch):
+    con_audio = {"acodec": "mp4a.40.2"}
+    assert _elegir(monkeypatch, _video("18", 360, **con_audio),
+                   _video("22-sr", 720, **con_audio)) == ["18"]
+
+
+# Mensajes
 
 @pytest.mark.parametrize("crudo,parte", [
     ("Private video", "privado"), ("Video unavailable", "no está disponible"),
@@ -126,7 +193,42 @@ def test_extraer_solo_consulta(monkeypatch, tmp_path):
     ("getaddrinfo failed", "conexión"), ("No space left on device", "disco"),
     ("algo raro", "actualizar.bat")])
 def test_traducir(crudo, parte):
-    assert parte in traducir_error(Exception(crudo))
+    assert parte in traducir_error(DownloadError(crudo))
+
+
+@pytest.mark.parametrize("crudo,parte", [
+    ("Join this channel to get access to members-only content like this video, and other "
+     "exclusive perks.", "miembros"),
+    ("Video unavailable. The uploader has not made this video available in your country",
+     "país"),
+    ("Unable to download API page: HTTP Error 429: Too Many Requests", "dentro de un rato"),
+    ("Unable to download API page: ('Connection aborted.', RemoteDisconnected('Remote end "
+     "closed connection without response'))", "conexión"),
+    ("Connection reset by peer", "conexión"),
+    ("[WinError 10054] Se ha forzado la interrupción de una conexión existente", "conexión"),
+    ("Failed to establish a new connection: [WinError 10061] No se puede establecer una "
+     "conexión", "conexión"),
+    ("Video unavailable. This live stream recording is not available.", "grabación")])
+def test_traducir_lo_que_no_arregla_actualizar(crudo, parte):
+    mensaje = traducir_error(DownloadError(crudo))
+    assert parte in mensaje and "actualizar.bat" not in mensaje
+
+
+def test_un_fallo_interno_no_culpa_a_youtube():
+    mensaje = traducir_error(RuntimeError("ffmpeg ha fallado (código 1):\nalgo raro"))
+    assert "interno" in mensaje
+    assert "YouTube" not in mensaje and "actualizar.bat" not in mensaje
+
+
+def test_un_fallo_inesperado_de_yt_dlp_pide_actualizar(monkeypatch):
+    def extraer(ydl, url, download=True):
+        raise TypeError("algo raro")
+
+    monkeypatch.setattr(youtube.yt_dlp.YoutubeDL, "extract_info", extraer)
+    with pytest.raises(YoutubeDLError) as error:
+        youtube._extraer(ID, youtube.FORMATO_CLIP)
+    assert "actualizar.bat" in traducir_error(error.value)
+    assert isinstance(error.value.__cause__, TypeError)
 
 
 @pytest.mark.parametrize("crudo,parte", [
