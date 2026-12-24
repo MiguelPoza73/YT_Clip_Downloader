@@ -42,7 +42,7 @@ Obtener clips de vídeos de YouTube, de 1 minuto como máximo y con la máxima c
 ## Calidad
 
 - Siempre se eligen la mayor resolución y los mayores fotogramas por segundo que ofrezca YouTube, más su mejor audio. No se amplía ni se reduce la imagen, y no se usan las versiones que YouTube amplía con IA.
-- Si al descargar YouTube ofrece menos calidad de la anunciada, se vuelve a consultar una vez y, si sigue igual, el clip falla con un aviso.
+- Si al pedir o al sacar un clip YouTube ofrece menos calidad de la que anuncia la página, se vuelve a consultar una vez y, si sigue igual, no se saca y se avisa. Al cargar el vídeo otra vez se ve la calidad que hay ahora, y con ella se puede pedir.
 - **Clips (propuesta):** corte exacto, recodificado a MP4 (H.264) con pérdida visualmente inapreciable. Solo se descarga el tramo; el vídeo completo no se descarga nunca, tampoco como solución de reserva. En vídeos HDR se usa la versión normal (SDR).
 - Tiempo medido en el PC donde se probó (4 núcleos), para un clip de 1 minuto: 250 s en 4K a 60 fps y 67 s en 1080p a 60 fps, sin contar la consulta.
 - La vista previa puede verse con menos calidad que el archivo descargado, porque es el reproductor de YouTube.

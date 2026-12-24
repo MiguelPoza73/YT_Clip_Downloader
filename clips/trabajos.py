@@ -7,6 +7,7 @@ import threading
 import traceback
 import uuid
 import winreg
+from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 
@@ -56,14 +57,15 @@ def _calidad(datos: Video | Fuentes) -> tuple[int, int]:
     return datos.alto, datos.fps or 0
 
 
-def _pedir_fuentes(video: Video) -> Fuentes:
-    """Direcciones con al menos la calidad anunciada en `video`; si no, `ErrorUsuario`."""
+def con_calidad[T: (Video, Fuentes)](consultar: Callable[[str], T], anunciado: Video) -> T:
+    """Lo que da `consultar`, con al menos la calidad de `anunciado`; si no, `ErrorUsuario`."""
     for _ in range(2):  # a veces YouTube ofrece menos en una sola consulta
-        fuentes = youtube.fuentes_clip(video.id)
-        if _calidad(fuentes) >= _calidad(video):
-            return fuentes
+        datos = consultar(anunciado.id)
+        if _calidad(datos) >= _calidad(anunciado):
+            return datos
     raise ErrorUsuario("Ahora mismo YouTube ofrece este vídeo con menos calidad de la anunciada. "
-                       "Vuelve a intentarlo más tarde.")
+                       "Vuelve a intentarlo más tarde, o carga el vídeo otra vez para ver la "
+                       "calidad que hay ahora.")
 
 
 class Cola:
@@ -132,7 +134,7 @@ class Cola:
 
         self._cambiar(clip, estado="descargando")
         # Las direcciones caducan: se piden ahora y no al crear el trabajo.
-        fuentes = _pedir_fuentes(video)
+        fuentes = con_calidad(youtube.fuentes_clip, video)
         while True:
             destino = ruta_libre(self.carpeta, nombre_clip(video.titulo, inicio, fin), "mp4")
             self._cambiar(clip, nombre=destino.name)

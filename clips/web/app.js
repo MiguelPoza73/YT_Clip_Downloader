@@ -112,8 +112,8 @@ function mostrarVideo(nuevo) {
   const otro = video?.id !== nuevo.id;
   if (otro && $("error-descarga").textContent) {
     anotarRechazo(video.titulo, $("error-descarga").textContent);
-    escribir($("error-descarga"), "");
   }
+  escribir($("error-descarga"), "");
   video = nuevo;
   $("bienvenida").hidden = true;
   $("video").hidden = false;
@@ -370,7 +370,7 @@ $("descargar").addEventListener("click", () => {
 });
 
 async function pedirClips(nuevas, boton) {
-  const { id, titulo } = video;
+  const { id, titulo, alto, fps } = video;
   if (pidiendo.has(id)) return;
   const suyas = filas; // deja de ser la lista actual si se carga otro vídeo mientras tanto
   const tramos = nuevas.map((fila) => ({ inicio: fila.inicio.value, fin: fila.fin.value }));
@@ -378,7 +378,7 @@ async function pedirClips(nuevas, boton) {
   escribir($("error-descarga"), "");
   pintar();
   try {
-    const { trabajo } = await enviar("/api/trabajos", { id, clips: tramos });
+    const { trabajo } = await enviar("/api/trabajos", { id, alto, fps, clips: tramos });
     const clips = tramos.map(({ inicio, fin }) => crearDescarga(`Clip de ${inicio} a ${fin}`));
     nuevas.forEach((fila, i) => {
       // Si se ha cambiado mientras tanto, ya es otro clip.

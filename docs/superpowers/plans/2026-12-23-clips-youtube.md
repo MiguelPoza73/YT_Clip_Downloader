@@ -211,7 +211,7 @@ def test_fallo_no_deja_restos(tmp_path):     # URL inexistente: excepción, sin 
 | `GET /` | | página |
 | `GET /api/ping` | | `{"app": "clips-youtube"}` |
 | `POST /api/video` | `{"enlace"}` | campos de `Video` |
-| `POST /api/trabajos` | `{"id", "clips": [{"inicio": "1:20", "fin": "2:05"}]}` | `{"trabajo"}` |
+| `POST /api/trabajos` | `{"id", "alto", "fps", "clips": [{"inicio": "1:20", "fin": "2:05"}]}`; `alto` y `fps`, los anunciados | `{"trabajo"}` |
 | `GET /api/trabajos/<id>` | | lista de elementos |
 | `POST /api/carpeta` | | abre la carpeta |
 

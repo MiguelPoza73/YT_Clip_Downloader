@@ -13,10 +13,13 @@ POST /api/video
         `fps` es null si no se sabe.
 
 POST /api/trabajos
-    Entrada: {"id": "aqz-KE-bpKQ", "clips": [{"inicio": "1:20", "fin": "2:05"}, ...]}
+    Entrada: {"id": "aqz-KE-bpKQ", "alto": 2160, "fps": 60,
+              "clips": [{"inicio": "1:20", "fin": "2:05"}, ...]}
+        `alto` y `fps`, los que dio /api/video y ve quien usa la página; `fps` puede ser null.
         De 1 a 20 clips; los tiempos son siempre textos: "80", "1:20" o "1:02:05".
     200: {"trabajo": "<id del trabajo>"}
         Si algún clip no es válido, no se crea ninguno.
+    400: también si YouTube ofrece ahora menos calidad que esa; si ofrece más, se usa.
 
 GET /api/trabajos/<id del trabajo>
     200: [{"nombre": "Título [1.20-2.05].mp4", "estado": "descargando", "progreso": 0.42,
@@ -36,14 +39,15 @@ Los errores son siempre {"error": "texto para enseñar"}: 400 si lo pedido no es
 falla este programa o no se puede abrir la carpeta.
 """
 import os
-from dataclasses import asdict
+from dataclasses import asdict, replace
+from types import UnionType
 
 from flask import Flask, jsonify, request
 from werkzeug.exceptions import HTTPException
 
 from clips import youtube
 from clips.reglas import ErrorUsuario, id_de_enlace, leer_tiempo, validar_tramo
-from clips.trabajos import Cola, registrar
+from clips.trabajos import Cola, con_calidad, registrar
 from clips.youtube import Video
 
 MAXIMO_CLIPS = 20
@@ -63,10 +67,10 @@ def _consultar(id: str) -> Video:
         raise _ErrorYouTube(youtube.traducir_error(e)) from e
 
 
-def _campo(datos, nombre: str, tipo: type):
+def _campo(datos, nombre: str, tipo: type | UnionType):
     """Valor de un campo del JSON recibido, comprobando que está y es de ese tipo."""
-    valor = datos.get(nombre) if isinstance(datos, dict) else None
-    if not isinstance(valor, tipo):
+    valor = datos.get(nombre, ...) if isinstance(datos, dict) else ...  # un null no es que falte
+    if not isinstance(valor, tipo) or isinstance(valor, bool):  # para Python, True es un int
         raise ErrorUsuario(f"La petición no es válida: falta «{nombre}» o no es correcto.")
     return valor
 
@@ -124,13 +128,15 @@ def crear_app(cola: Cola, puerto: int) -> Flask:
     def crear_trabajo():
         datos = request.get_json()
         id = id_de_enlace("https://youtu.be/" + _campo(datos, "id", str))
+        alto, fps = _campo(datos, "alto", int), _campo(datos, "fps", int | None)
         clips = _campo(datos, "clips", list)
         if not 1 <= len(clips) <= MAXIMO_CLIPS:
             raise ErrorUsuario(f"Pide entre 1 y {MAXIMO_CLIPS} clips.")
         tramos = [(leer_tiempo(_campo(clip, "inicio", str)), leer_tiempo(_campo(clip, "fin", str)))
                   for clip in clips]
-        # La duración la dice YouTube, no la página.
-        video = _consultar(id)
+        # El título y la duración los dice YouTube, no la página.
+        anunciado = Video(id, titulo="", duracion=0, alto=alto, fps=fps)
+        video = replace(con_calidad(_consultar, anunciado), alto=alto, fps=fps)
         for inicio, fin in tramos:
             validar_tramo(inicio, fin, video.duracion)
         return {"trabajo": cola.crear(video, tramos)}

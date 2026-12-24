@@ -3,6 +3,7 @@ import socket
 import threading
 import time
 from contextlib import closing
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -17,6 +18,7 @@ from clips.youtube import Fuente, Fuentes, Video
 PUERTO = 8756
 VIDEO = Video(id="aqz-KE-bpKQ", titulo="Conejo", duracion=634, alto=2160, fps=60)
 CLIP = {"inicio": "0:10", "fin": "0:12"}
+PEDIDO = {"id": VIDEO.id, "alto": 2160, "fps": 60}  # lo que dice la página del vídeo
 
 
 class _Cliente(FlaskClient):
@@ -96,7 +98,7 @@ def test_flujo_completo(cliente, cola):
     assert respuesta.json == {"id": "aqz-KE-bpKQ", "titulo": "Conejo", "duracion": 634,
                               "alto": 2160, "fps": 60}
     respuesta = cliente.post("/api/trabajos", json={
-        "id": respuesta.json["id"], "clips": [CLIP, CLIP, {"inicio": "10:30", "fin": "634"}]})
+        **PEDIDO, "clips": [CLIP, CLIP, {"inicio": "10:30", "fin": "634"}]})
     assert respuesta.status_code == 200 and list(respuesta.json) == ["trabajo"]
     limite = time.monotonic() + 5
     while True:
@@ -132,30 +134,69 @@ def test_carpeta_que_no_se_puede_abrir(cliente, monkeypatch):
     assert "carpeta" in _error(cliente.post("/api/carpeta", json={}), 500)
 
 
+# Calidad anunciada
+
+def _ofrecer(monkeypatch, *calidades) -> list:
+    """Cada consulta da la calidad siguiente; devuelve las que quedan por dar."""
+    quedan = [replace(VIDEO, alto=alto, fps=fps) for alto, fps in calidades]
+    monkeypatch.setattr(youtube, "consultar", lambda id: quedan.pop(0))
+    return quedan
+
+
+@pytest.mark.parametrize("anunciada, ofrecidas", [
+    ((2160, 60), [(1080, 60), (2160, 60)]),  # peor y luego bien
+    ((1080, 60), [(2160, 60)]),  # mejor
+    ((1080, None), [(1080, None)]),
+    ((1080, None), [(1080, 30)]),
+    ((1080, 30), [(1080, None), (1080, 30)]),
+])
+def test_se_pide_con_la_calidad_anunciada(cliente, creados, monkeypatch, anunciada, ofrecidas):
+    quedan = _ofrecer(monkeypatch, *ofrecidas)
+    alto, fps = anunciada
+    respuesta = cliente.post("/api/trabajos", json={
+        "id": VIDEO.id, "alto": alto, "fps": fps, "clips": [CLIP]})
+    assert respuesta.status_code == 200
+    # La cola compara con lo anunciado, no con lo que se acaba de consultar.
+    assert creados == [(replace(VIDEO, alto=alto, fps=fps), [(10, 12)])]
+    assert quedan == []
+
+
+def test_con_menos_calidad_dos_veces_no_se_crea(cliente, creados, monkeypatch):
+    quedan = _ofrecer(monkeypatch, (1080, 60), (1080, 60), (2160, 60))
+    respuesta = cliente.post("/api/trabajos", json={**PEDIDO, "clips": [CLIP]})
+    mensaje = _error(respuesta, 400)
+    assert "menos calidad" in mensaje and "carga el vídeo otra vez" in mensaje
+    assert creados == [] and len(quedan) == 1
+
+
 # Datos no válidos
 
 def test_tramo_largo_no_crea_trabajo(cliente, creados):
     respuesta = cliente.post("/api/trabajos", json={
-        "id": VIDEO.id, "clips": [CLIP, {"inicio": "0:00", "fin": "1:01"}]})
+        **PEDIDO, "clips": [CLIP, {"inicio": "0:00", "fin": "1:01"}]})
     assert "60 segundos" in _error(respuesta, 400)
     assert creados == []
 
 
 def test_la_duracion_es_la_de_youtube(cliente, creados):
     respuesta = cliente.post("/api/trabajos", json={
-        "id": VIDEO.id, "duracion": 9999, "clips": [{"inicio": "10:30", "fin": "10:35"}]})
+        **PEDIDO, "duracion": 9999, "clips": [{"inicio": "10:30", "fin": "10:35"}]})
     assert "duración del vídeo" in _error(respuesta, 400)
     assert creados == []
 
 
 @pytest.mark.parametrize("cuerpo", [
-    [], None, "texto", {}, {"id": VIDEO.id}, {"clips": [CLIP]}, {"id": 5, "clips": [CLIP]},
-    {"id": "malo", "clips": [CLIP]}, {"id": VIDEO.id, "clips": []},
-    {"id": VIDEO.id, "clips": CLIP}, {"id": VIDEO.id, "clips": ["0:10"]},
-    {"id": VIDEO.id, "clips": [{"inicio": "0:10"}]},
-    {"id": VIDEO.id, "clips": [{"inicio": 10, "fin": 12}]},
-    {"id": VIDEO.id, "clips": [{"inicio": "a", "fin": "b"}]},
-    {"id": VIDEO.id, "clips": [CLIP] * 21},
+    [], None, "texto", {}, PEDIDO, {"alto": 2160, "fps": 60, "clips": [CLIP]},
+    {**PEDIDO, "id": 5, "clips": [CLIP]}, {**PEDIDO, "id": "malo", "clips": [CLIP]},
+    {**PEDIDO, "clips": []}, {**PEDIDO, "clips": CLIP}, {**PEDIDO, "clips": ["0:10"]},
+    {**PEDIDO, "clips": [{"inicio": "0:10"}]},
+    {**PEDIDO, "clips": [{"inicio": 10, "fin": 12}]},
+    {**PEDIDO, "clips": [{"inicio": "a", "fin": "b"}]},
+    {**PEDIDO, "clips": [CLIP] * 21},
+    {"id": VIDEO.id, "fps": 60, "clips": [CLIP]}, {"id": VIDEO.id, "alto": 2160, "clips": [CLIP]},
+    {**PEDIDO, "alto": None, "clips": [CLIP]}, {**PEDIDO, "alto": "2160", "clips": [CLIP]},
+    {**PEDIDO, "alto": True, "clips": [CLIP]}, {**PEDIDO, "fps": "60", "clips": [CLIP]},
+    {**PEDIDO, "fps": False, "clips": [CLIP]},
 ])
 def test_trabajo_mal_pedido(cliente, creados, cuerpo):
     respuesta = cliente.post("/api/trabajos", data=json.dumps(cuerpo),
@@ -165,7 +206,7 @@ def test_trabajo_mal_pedido(cliente, creados, cuerpo):
 
 
 def test_admite_veinte_clips(cliente, creados):
-    respuesta = cliente.post("/api/trabajos", json={"id": VIDEO.id, "clips": [CLIP] * 20})
+    respuesta = cliente.post("/api/trabajos", json={**PEDIDO, "clips": [CLIP] * 20})
     assert respuesta.status_code == 200
     assert creados == [(VIDEO, [(10, 12)] * 20)]
 
@@ -182,7 +223,7 @@ def test_json_roto(cliente):
 
 @pytest.mark.parametrize("ruta, cuerpo", [
     ("/api/video", {"enlace": "youtu.be/aqz-KE-bpKQ"}),
-    ("/api/trabajos", {"id": VIDEO.id, "clips": [CLIP]}),
+    ("/api/trabajos", {**PEDIDO, "clips": [CLIP]}),
 ])
 def test_fallo_de_youtube(cliente, creados, monkeypatch, capsys, ruta, cuerpo):
     def fallar(id):
@@ -201,7 +242,7 @@ def test_error_interno(cliente, cola, monkeypatch, capsys, fallo):
         raise fallo
 
     monkeypatch.setattr(cola, "crear", fallar)
-    respuesta = cliente.post("/api/trabajos", json={"id": VIDEO.id, "clips": [CLIP]})
+    respuesta = cliente.post("/api/trabajos", json={**PEDIDO, "clips": [CLIP]})
     assert _error(respuesta, 500) == "Ha ocurrido un error interno. Vuelve a intentarlo."
     assert str(fallo) in capsys.readouterr().err
 
