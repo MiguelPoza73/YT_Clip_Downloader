@@ -75,6 +75,16 @@ def test_pagina_y_ping(cliente):
     assert cliente.get("/api/ping").json == {"app": "clips-youtube"}
 
 
+@pytest.mark.parametrize("archivo, tipos", [
+    ("app.js", ("text/javascript", "application/javascript")),  # depende de cada Windows
+    ("estilo.css", ("text/css",)),
+])
+def test_archivos_de_la_pagina(cliente, archivo, tipos):
+    assert f'"{archivo}"' in cliente.get("/").text
+    respuesta = cliente.get(f"/{archivo}")
+    assert respuesta.status_code == 200 and respuesta.mimetype in tipos
+
+
 def test_solo_sirve_archivos_de_la_pagina(cliente):
     for ruta in ("/../servidor.py", "/..%2fservidor.py", "/..%5cservidor.py", "/no-existe.js"):
         _error(cliente.get(ruta), 404)
