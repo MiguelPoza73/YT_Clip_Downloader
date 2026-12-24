@@ -14,7 +14,7 @@ const $ = (id) => document.getElementById(id);
 
 let video = null; // el que se ve en la página, como lo da /api/video
 let filas = [];
-let descargando = false; // hay una petición de clips sin contestar
+const pidiendo = new Set(); // id de los vídeos con una petición de clips sin contestar
 const trabajos = []; // {id, clips}; cada clip, como lo da /api/trabajos, más su `nodo`
 
 
@@ -110,6 +110,10 @@ $("formulario").addEventListener("submit", async (evento) => {
 
 function mostrarVideo(nuevo) {
   const otro = video?.id !== nuevo.id;
+  if (otro && $("error-descarga").textContent) {
+    anotarRechazo(video.titulo, $("error-descarga").textContent);
+    escribir($("error-descarga"), "");
+  }
   video = nuevo;
   $("bienvenida").hidden = true;
   $("video").hidden = false;
@@ -118,7 +122,6 @@ function mostrarVideo(nuevo) {
   $("titulo").textContent = video.titulo;
   $("datos").textContent = `${escribirTiempo(video.duracion)} · hasta ${video.alto}p${video.fps}`;
   escribir($("anuncio"), `Vídeo cargado: ${video.titulo}`);
-  escribir($("error-descarga"), "");
   if (otro) {
     filas = [];
     $("filas").replaceChildren();
@@ -251,7 +254,7 @@ function evaluar(fila) {
   return { inicio, fin, error, campos: error ? [fila.fin] : [] };
 }
 
-/** Un clip ya pedido no se vuelve a pedir, salvo que fallara o se cambien sus tiempos. */
+/** Un clip ya pedido solo se vuelve a pedir si falló, si cambian sus tiempos o con Repetir. */
 function pedida(fila) {
   return fila.clip !== null && !["error", "perdido"].includes(fila.clip.estado);
 }
@@ -268,6 +271,7 @@ function anadirFila() {
     ver: nodo.querySelector(".ver"),
     quitar: nodo.querySelector(".quitar"),
     mensaje: nodo.querySelector(".mensaje"),
+    repetir: nodo.querySelector(".repetir"),
     escribiendo: false, // mientras se escribe no se marca el error
     clip: null, // su descarga, si se ha pedido
   };
@@ -286,6 +290,7 @@ function anadirFila() {
   }
   fila.ver.addEventListener("click", () => verTramo(evaluar(fila)));
   fila.quitar.addEventListener("click", () => quitarFila(fila));
+  fila.repetir.addEventListener("click", () => pedirClips([fila], fila.repetir));
   filas.push(fila);
   $("filas").append(nodo);
   return fila;
@@ -317,6 +322,7 @@ $("anadir").addEventListener("click", () => {
 /** Pone al día las filas y el botón de descargar. */
 function pintar() {
   let motivo = "";
+  const ocupado = pidiendo.has(video.id);
   filas.forEach((fila, i) => {
     const nombre = `Clip ${i + 1}`;
     const { inicio, fin, error, incompleta, campos } = evaluar(fila);
@@ -329,7 +335,13 @@ function pintar() {
       else campo.removeAttribute("aria-invalid");
     }
     fila.mensaje.classList.toggle("error", visible);
-    escribir(fila.mensaje, visible ? error : pedida(fila) ? "Ya está en la lista de descargas." : "");
+    const guardado = fila.clip?.estado === "listo";
+    escribir(fila.mensaje, visible ? error
+      : guardado ? "Este clip ya está guardado."
+      : pedida(fila) ? "Ya está en la lista de descargas." : "");
+    fila.repetir.hidden = !guardado;
+    fila.repetir.disabled = ocupado;
+    fila.repetir.setAttribute("aria-label", `Repetir clip ${i + 1}`);
     for (const boton of fila.ahora) boton.disabled = !listo;
     fila.ver.disabled = !listo || Boolean(error || incompleta);
     fila.ver.setAttribute("aria-label", `Ver clip ${i + 1}`);
@@ -340,26 +352,33 @@ function pintar() {
     else if (incompleta) motivo ||= `${nombre}: escribe el inicio y el fin.`;
   });
   if (!motivo && filas.length && filas.every(pedida)) {
-    motivo = "Estos clips ya están en la lista. Cambia un tiempo o añade otro.";
+    motivo = filas.some((fila) => activo(fila.clip))
+      ? "Estos clips ya están pedidos. Cambia un tiempo o añade otro."
+      : "Estos clips ya están guardados. Cambia un tiempo, añade otro o pulsa Repetir.";
   }
   $("anadir").disabled = filas.length >= MAXIMO_CLIPS;
-  $("descargar").disabled = descargando || Boolean(motivo);
-  escribir($("descargar"), descargando ? "Preparando…" : "Descargar clips");
-  escribir($("motivo"), descargando ? "" : motivo);
+  $("descargar").disabled = ocupado || Boolean(motivo);
+  escribir($("descargar"), ocupado ? "Preparando…" : "Descargar clips");
+  escribir($("motivo"), ocupado ? "Pidiendo los clips de este vídeo." : motivo);
 }
 
 
 // Descargas
 
-$("descargar").addEventListener("click", async () => {
-  if (descargando) return;
-  const nuevas = filas.filter((fila) => !pedida(fila));
+$("descargar").addEventListener("click", () => {
+  pedirClips(filas.filter((fila) => !pedida(fila)), $("descargar"));
+});
+
+async function pedirClips(nuevas, boton) {
+  const { id, titulo } = video;
+  if (pidiendo.has(id)) return;
+  const suyas = filas; // deja de ser la lista actual si se carga otro vídeo mientras tanto
   const tramos = nuevas.map((fila) => ({ inicio: fila.inicio.value, fin: fila.fin.value }));
-  descargando = true;
+  pidiendo.add(id);
   escribir($("error-descarga"), "");
   pintar();
   try {
-    const { trabajo } = await enviar("/api/trabajos", { id: video.id, clips: tramos });
+    const { trabajo } = await enviar("/api/trabajos", { id, clips: tramos });
     const clips = tramos.map(({ inicio, fin }) => crearDescarga(`Clip de ${inicio} a ${fin}`));
     nuevas.forEach((fila, i) => {
       // Si se ha cambiado mientras tanto, ya es otro clip.
@@ -367,24 +386,36 @@ $("descargar").addEventListener("click", async () => {
       if (fila.inicio.value === inicio && fila.fin.value === fin) fila.clip = clips[i];
     });
     trabajos.push({ id: trabajo, clips });
+    recordar();
     escribir($("anuncio"), "Descarga en marcha.");
     $("descargas").hidden = false;
     pintar();
-    $("descargas").scrollIntoView({ block: "nearest" });
+    if (filas === suyas) $("descargas").scrollIntoView({ block: "nearest" });
     consultarTrabajos();
   } catch (e) {
     if (!(e instanceof ErrorServidor)) throw e;
-    escribir($("error-descarga"), e.message);
+    if (filas === suyas) escribir($("error-descarga"), e.message);
+    else anotarRechazo(titulo, e.message);
   } finally {
-    descargando = false;
+    pidiendo.delete(id);
     pintar();
-    devolverFoco($("descargar").disabled ? $("titulo-descargas") : $("descargar"));
+    if (filas === suyas) devolverFoco(boton.disabled || boton.hidden ? $("titulo-descargas") : boton);
   }
-});
+}
 
-function crearDescarga(nombre) {
+/** Deja en Descargas el error de un vídeo que ya no es el que se ve. */
+function anotarRechazo(titulo, motivo) {
+  const nota = document.createElement("li");
+  nota.className = "descarga rechazo";
+  nota.textContent = `No se han podido pedir los clips de «${titulo}»: ${motivo}`;
+  $("lista").append(nota);
+  $("descargas").hidden = false;
+  escribir($("anuncio"), nota.textContent);
+}
+
+function crearDescarga(nombre, datos) {
   const nodo = $("plantilla-descarga").content.firstElementChild.cloneNode(true);
-  const clip = { nombre, estado: "espera", progreso: 0, error: null, nodo };
+  const clip = { nombre, estado: "espera", progreso: 0, error: null, ...datos, nodo };
   $("lista").append(nodo);
   pintarDescarga(clip);
   return clip;
@@ -457,9 +488,28 @@ function actualizar(trabajo, datos) {
     escribir($("anuncio"), perdido ? PERDIDO
       : `Descarga terminada. Clips guardados: ${guardados} de ${trabajo.clips.length}.`);
   }
-  $("carpeta").hidden = !trabajos.some((t) => t.clips.some((clip) => clip.estado === "listo"));
-  pintar();
+  mostrarCarpeta();
+  recordar();
+  if (video) pintar();
 }
+
+function mostrarCarpeta() {
+  $("carpeta").hidden = !trabajos.some((t) => t.clips.some((clip) => clip.estado === "listo"));
+}
+
+/** Guarda la lista para no perderla al recargar la página, salvo lo que ya no existe. */
+function recordar() {
+  const vivos = trabajos.filter((t) => !t.clips.some((clip) => clip.estado === "perdido"));
+  sessionStorage.setItem("trabajos",
+    JSON.stringify(vivos, (clave, valor) => (clave === "nodo" ? undefined : valor)));
+}
+
+for (const { id, clips } of JSON.parse(sessionStorage.getItem("trabajos") ?? "[]")) {
+  trabajos.push({ id, clips: clips.map((clip) => crearDescarga(clip.nombre, clip)) });
+}
+$("descargas").hidden = !trabajos.length;
+mostrarCarpeta();
+consultarTrabajos();
 
 $("carpeta").addEventListener("click", async () => {
   const boton = $("carpeta");

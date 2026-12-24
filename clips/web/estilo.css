@@ -46,7 +46,6 @@ body {
 h1, h2, p, ol { margin: 0; padding: 0; }
 ol { list-style: none; }
 h1, h2, .numero, .duracion, .campo input { font-family: var(--cifras); }
-p:empty { display: none; }
 
 button, input { font: inherit; color: inherit; }
 
@@ -85,17 +84,19 @@ input[aria-invalid="true"] { border-color: var(--error); box-shadow: 0 0 0 1px v
 :focus-visible { outline: 3px solid var(--acento); outline-offset: 2px; }
 
 .error { color: var(--error); }
-.aviso { padding: 10px 14px; border-radius: 6px; background: var(--aviso); }
+/* Los avisos vacíos siguen en la página, sin ocupar sitio, para que se anuncie el primero. */
+.aviso:not(:empty) { padding: 10px 14px; border-radius: 6px; background: var(--aviso); }
 .solo-lector { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
 /* Enlace */
 
-header { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 4px 28px; }
+header { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 0 28px; }
 h1 { font-size: 1.25rem; font-weight: 600; }
 #formulario { display: flex; align-items: center; gap: 10px; }
 #formulario label { flex: none; color: var(--suave); }
 #enlace { flex: 1; min-width: 0; }
 #error-enlace { grid-column: 2; }
+#error-enlace:not(:empty) { margin-top: 4px; }
 #bienvenida { max-width: 34em; margin-top: 12vh; font-size: 1.2rem; color: var(--suave); }
 
 /* Vídeo */
@@ -109,7 +110,7 @@ h1 { font-size: 1.25rem; font-weight: 600; }
   background: #000;
 }
 #pantalla iframe { display: block; width: 100%; height: 100%; border: 0; }
-#aviso-reproductor { margin-top: 8px; }
+#aviso-reproductor:not(:empty) { margin-top: 8px; }
 .ficha { display: flex; align-items: baseline; justify-content: space-between; gap: 20px; padding: 8px 0; }
 .ficha h2 { min-width: 0; font-size: 1.05rem; font-weight: 600; overflow-wrap: anywhere; }
 #datos { flex: none; color: var(--suave); }
@@ -120,7 +121,7 @@ h1 { font-size: 1.25rem; font-weight: 600; }
   display: grid;
   grid-template-columns: 4em auto auto 1fr auto auto;
   align-items: center;
-  gap: 4px 12px;
+  gap: 0 12px;
   padding: 8px 0;
   border-top: 1px solid var(--linea);
 }
@@ -135,7 +136,10 @@ h1 { font-size: 1.25rem; font-weight: 600; }
 .duracion { justify-self: end; font-size: 1.1rem; }
 .icono { display: grid; place-items: center; width: 36px; padding: 0; }
 .icono svg { width: 16px; height: 16px; }
-.mensaje { grid-column: 2 / -1; color: var(--suave); }
+.pie { grid-column: 2 / -1; display: flex; align-items: center; gap: 12px; }
+.mensaje { color: var(--suave); }
+.mensaje:not(:empty) { margin-top: 4px; }
+.repetir { min-height: 30px; margin-top: 4px; font-size: .875rem; }
 .mensaje.error { color: var(--error); }
 
 .anadir {
@@ -168,7 +172,7 @@ h1 { font-size: 1.25rem; font-weight: 600; }
 #descargas { margin-top: 18px; }
 .cabecera { display: flex; align-items: center; justify-content: space-between; min-height: 38px; }
 .cabecera h2 { font-size: 1.05rem; font-weight: 600; }
-#aviso-servidor { margin: 8px 0; }
+#aviso-servidor:not(:empty) { margin: 8px 0; }
 .descarga {
   display: grid;
   grid-template-columns: 1fr auto;
@@ -180,6 +184,7 @@ h1 { font-size: 1.25rem; font-weight: 600; }
 .estado { color: var(--suave); font-variant-numeric: tabular-nums; }
 .descarga.listo .estado { color: var(--acento); font-weight: 600; }
 .descarga.error { color: inherit; }
+.rechazo { display: block; color: var(--error); overflow-wrap: anywhere; }
 .descarga.error .estado, .descarga.perdido .estado { grid-column: 1 / -1; color: var(--error); }
 progress {
   grid-column: 1 / -1;
@@ -197,8 +202,8 @@ progress::-webkit-progress-value { background: var(--acento); }
 progress::-moz-progress-bar { background: var(--acento); }
 
 @media (max-width: 860px) {
-  .fila { grid-template-columns: 1fr auto auto; }
-  .numero, .campo, .mensaje { grid-column: 1 / -1; }
+  .fila { grid-template-columns: 1fr auto auto; row-gap: 4px; }
+  .numero, .campo, .pie { grid-column: 1 / -1; }
   .campo label { display: grid; grid-template-columns: 3em 1fr; flex: 1; }
   .campo input { width: 100%; }
   .duracion { justify-self: start; }
@@ -206,7 +211,7 @@ progress::-moz-progress-bar { background: var(--acento); }
 
 @media (max-width: 620px) {
   body { padding: 12px 14px 24px; }
-  header { grid-template-columns: minmax(0, 1fr); }
+  header { grid-template-columns: minmax(0, 1fr); row-gap: 4px; }
   #error-enlace { grid-column: 1; }
   #formulario { flex-wrap: wrap; gap: 6px 10px; }
   #formulario label { width: 100%; }

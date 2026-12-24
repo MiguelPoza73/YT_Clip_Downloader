@@ -161,7 +161,12 @@ def test_error_desconocido_se_traduce_y_se_registra_sin_direcciones(abrir, capsy
     [clip] = _terminar(cola, cola.crear(VIDEO, [(10, 12)]))
     assert clip["estado"] == "error"
     assert clip["error"].startswith("YouTube ha rechazado la petición.")
-    consola = capsys.readouterr().err
+    consola = ""
+    limite = time.monotonic() + 5
+    # El estado cambia antes de que se escriba el detalle, que acaba con el mensaje.
+    while "(código 8)\n" not in consola and time.monotonic() < limite:
+        time.sleep(0.005)
+        consola += capsys.readouterr().err
     assert "HTTP error 403" in consola and "(código 8)" in consola
     assert "SECRETO" not in consola and "googlevideo" not in consola
 
