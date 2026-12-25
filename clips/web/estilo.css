@@ -1,32 +1,44 @@
+/* Paleta y formas del análisis «Claude» de getdesign.md: lienzo crema, títulos con serifa,
+   coral solo para la acción principal y superficies oscuras para el vídeo.
+   El texto sobre coral va en tinta y no en blanco, que no contrasta lo suficiente. */
 :root {
   color-scheme: light dark;
-  --fondo: #edf1f0;
-  --papel: #ffffff;
-  --tinta: #15211f;
-  --suave: #4a5b58;
-  --linea: #cbd5d2;
-  --borde: #788985;
-  --acento: #0a6156;
-  --acento-fuerte: #074a41;
-  --sobre-acento: #ffffff;
-  --error: #a62a1c;
-  --aviso: #dfe8e5;
-  --cifras: Bahnschrift, "DIN Alternate", "Segoe UI", system-ui, sans-serif;
+  --fondo: #faf9f5;
+  --tarjeta: #efe9de;
+  --control: #faf9f5;
+  --tinta: #141413;
+  --cuerpo: #3d3d3a;
+  --suave: #6c6a64;
+  --linea: #e6dfd8;
+  --linea-tarjeta: #ddd4c5;
+  --borde: #7d7a72;
+  --coral: #cc785c;
+  --coral-pulsado: #bd6a4f;
+  --sobre-coral: #141413;
+  --apagado: #e6dfd8;
+  --foco: #a9583e;
+  --error: #b03a3a;
+  --pantalla: #181715;
+  --titulos: Copernicus, "Tiempos Headline", Georgia, "Times New Roman", serif;
+  --texto: StyreneB, Inter, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --fondo: #111817;
-    --papel: #1b2523;
-    --tinta: #e6eeec;
-    --suave: #a5b6b2;
-    --linea: #32403d;
-    --borde: #748984;
-    --acento: #6fd0bc;
-    --acento-fuerte: #93e0d0;
-    --sobre-acento: #08231e;
+    --fondo: #181715;
+    --tarjeta: #252320;
+    --control: #1f1e1b;
+    --tinta: #faf9f5;
+    --cuerpo: #d6d2c9;
+    --suave: #a09d96;
+    --linea: #35322d;
+    --linea-tarjeta: #3b3833;
+    --borde: #807c74;
+    --coral-pulsado: #d98b70;
+    --apagado: #35322d;
+    --foco: #cc785c;
     --error: #ff9d8d;
-    --aviso: #22302d;
+    --pantalla: #0f0e0d;
   }
 }
 
@@ -40,82 +52,89 @@ body {
   padding: 14px 20px 32px;
   background: var(--fondo);
   color: var(--tinta);
-  font: 16px/1.4 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  font: 16px/1.5 var(--texto);
 }
 
 h1, h2, p, ol { margin: 0; padding: 0; }
 ol { list-style: none; }
-h1, h2, .numero, .duracion, .campo input { font-family: var(--cifras); }
+h1, h2 { font-family: var(--titulos); font-weight: 400; letter-spacing: -.01em; }
+.duracion, .campo input, #datos { font-variant-numeric: tabular-nums; }
 
 button, input { font: inherit; color: inherit; }
 
 button {
-  min-height: 36px;
-  padding: 0 14px;
-  border: 1px solid var(--borde);
-  border-radius: 6px;
-  background: var(--papel);
+  min-height: 40px;
+  padding: 0 16px;
+  border: 1px solid var(--linea-tarjeta);
+  border-radius: 8px;
+  background: var(--control);
+  font-size: .9375rem;
+  font-weight: 500;
   cursor: pointer;
 }
-button:hover:enabled { border-color: var(--acento); color: var(--acento); }
+button:hover:enabled { border-color: var(--borde); }
 button:disabled { opacity: .6; cursor: default; }
 
-.principal {
-  border-color: var(--acento);
-  background: var(--acento);
-  color: var(--sobre-acento);
-  font-weight: 600;
+.principal, .principal:hover:enabled {
+  border-color: transparent;
+  background: var(--coral);
+  color: var(--sobre-coral);
 }
-.principal:hover:enabled {
-  border-color: var(--acento-fuerte);
-  background: var(--acento-fuerte);
-  color: var(--sobre-acento);
-}
+.principal:hover:enabled, .principal:active:enabled { background: var(--coral-pulsado); }
+.principal:disabled { background: var(--apagado); color: var(--cuerpo); opacity: 1; }
 
 input {
-  min-height: 36px;
-  padding: 0 10px;
+  min-height: 40px;
+  padding: 0 12px;
   border: 1px solid var(--borde);
-  border-radius: 6px;
-  background: var(--papel);
+  border-radius: 8px;
+  background: var(--control);
 }
 input[aria-invalid="true"] { border-color: var(--error); box-shadow: 0 0 0 1px var(--error); }
 
-:focus-visible { outline: 3px solid var(--acento); outline-offset: 2px; }
+:focus-visible { outline: 2px solid var(--foco); outline-offset: 2px; }
 
 .error { color: var(--error); }
 /* Los avisos vacíos siguen en la página, sin ocupar sitio, para que se anuncie el primero. */
-.aviso:not(:empty) { padding: 10px 14px; border-radius: 6px; background: var(--aviso); }
+.aviso:not(:empty) { padding: 10px 16px; border-radius: 8px; background: var(--tarjeta); }
 .solo-lector { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
 /* Enlace */
 
 header { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 0 28px; }
-h1 { font-size: 1.25rem; font-weight: 600; }
+h1 { font-size: 1.625rem; line-height: 1.2; letter-spacing: -.02em; }
 #formulario { display: flex; align-items: center; gap: 10px; }
 #formulario label { flex: none; color: var(--suave); }
 #enlace { flex: 1; min-width: 0; }
 #error-enlace { grid-column: 2; }
 #error-enlace:not(:empty) { margin-top: 4px; }
-#bienvenida { max-width: 34em; margin-top: 12vh; font-size: 1.2rem; color: var(--suave); }
+#bienvenida {
+  max-width: 24em;
+  margin-top: 12vh;
+  font: 400 1.75rem/1.35 var(--titulos);
+  letter-spacing: -.01em;
+}
 
 /* Vídeo */
 
 #video { margin-top: 12px; }
 #pantalla {
   /* Deja sitio para la primera fila y el botón de descargar. */
-  height: clamp(200px, 100vh - 370px, 517px);
+  height: clamp(200px, 100vh - 412px, 517px);
   overflow: hidden;
-  border-radius: 8px;
-  background: #000;
+  border-radius: 12px;
+  background: var(--pantalla);
 }
 #pantalla iframe { display: block; width: 100%; height: 100%; border: 0; }
 #aviso-reproductor:not(:empty) { margin-top: 8px; }
-.ficha { display: flex; align-items: baseline; justify-content: space-between; gap: 20px; padding: 8px 0; }
-.ficha h2 { min-width: 0; font-size: 1.05rem; font-weight: 600; overflow-wrap: anywhere; }
+.ficha { display: flex; align-items: baseline; justify-content: space-between; gap: 20px; padding: 10px 0; }
+.ficha h2 { min-width: 0; font-size: 1.25rem; line-height: 1.3; overflow-wrap: anywhere; }
 #datos { flex: none; color: var(--suave); }
 
-/* Clips */
+/* Clips: las filas y «Añadir otro clip» forman una sola tarjeta */
+
+#filas { padding: 4px 16px 0; border-radius: 12px 12px 0 0; background: var(--tarjeta); }
+.fila:first-child { border-top: 0; }
 
 .fila {
   display: grid;
@@ -123,21 +142,21 @@ h1 { font-size: 1.25rem; font-weight: 600; }
   align-items: center;
   gap: 0 12px;
   padding: 8px 0;
-  border-top: 1px solid var(--linea);
+  border-top: 1px solid var(--linea-tarjeta);
 }
-.numero { font-weight: 600; }
+.numero { font-weight: 500; }
 .campo, .campo label { display: flex; align-items: center; gap: 8px; }
 .campo { gap: 6px; }
 .campo input { width: 5.6em; font-size: 1.1rem; }
 .campo button { padding: 0 10px; font-size: .875rem; white-space: nowrap; }
 /* Como las marcas de entrada y salida al montar un vídeo: [ y ] */
-.campo.inicio input { border-left: 4px solid var(--acento); }
-.campo.fin input { border-right: 4px solid var(--acento); }
+.campo.inicio input { border-left: 4px solid var(--coral); }
+.campo.fin input { border-right: 4px solid var(--coral); }
 .duracion { justify-self: end; font-size: 1.1rem; }
-.icono { display: grid; place-items: center; width: 36px; padding: 0; }
+.icono { display: grid; place-items: center; width: 40px; padding: 0; border-radius: 50%; }
 .icono svg { width: 16px; height: 16px; }
 .pie { grid-column: 2 / -1; display: flex; align-items: center; gap: 12px; }
-.mensaje { color: var(--suave); }
+.mensaje { color: var(--cuerpo); }
 .mensaje:not(:empty) { margin-top: 4px; }
 .repetir { min-height: 30px; margin-top: 4px; font-size: .875rem; }
 .mensaje.error { color: var(--error); }
@@ -146,12 +165,13 @@ h1 { font-size: 1.25rem; font-weight: 600; }
   display: flex;
   align-items: center;
   gap: 8px 16px;
-  padding: 8px 0;
-  border-top: 1px solid var(--linea);
-  color: var(--suave);
-  font-size: .9rem;
+  padding: 8px 16px 12px;
+  border-radius: 0 0 12px 12px;
+  background: linear-gradient(var(--linea-tarjeta), var(--linea-tarjeta)) 50% 0 / calc(100% - 32px) 1px no-repeat var(--tarjeta);
+  color: var(--cuerpo);
+  font-size: .875rem;
 }
-.anadir button { flex: none; color: var(--tinta); font-size: 1rem; }
+.anadir button { flex: none; color: var(--tinta); }
 
 .accion {
   position: sticky;
@@ -159,19 +179,18 @@ h1 { font-size: 1.25rem; font-weight: 600; }
   display: flex;
   align-items: center;
   gap: 8px 18px;
-  padding: 10px 0;
-  border-top: 1px solid var(--linea);
+  padding: 12px 0;
   background: var(--fondo);
 }
-.accion .principal { flex: none; min-height: 46px; padding: 0 24px; font-size: 1.1rem; }
-#motivo { font-weight: 600; }
+.accion .principal { flex: none; min-height: 46px; padding: 0 24px; font-size: 1.0625rem; }
+#motivo { font-weight: 500; }
 #tardanza { color: var(--suave); font-size: .9rem; }
 
 /* Descargas */
 
 #descargas { margin-top: 18px; }
-.cabecera { display: flex; align-items: center; justify-content: space-between; min-height: 38px; }
-.cabecera h2 { font-size: 1.05rem; font-weight: 600; }
+.cabecera { display: flex; align-items: center; justify-content: space-between; min-height: 40px; margin-bottom: 8px; }
+.cabecera h2 { font-size: 1.375rem; }
 #aviso-servidor:not(:empty) { margin: 8px 0; }
 .descarga {
   display: grid;
@@ -182,7 +201,7 @@ h1 { font-size: 1.25rem; font-weight: 600; }
 }
 .nombre { min-width: 0; overflow-wrap: anywhere; }
 .estado { color: var(--suave); font-variant-numeric: tabular-nums; }
-.descarga.listo .estado { color: var(--acento); font-weight: 600; }
+.descarga.listo .estado { color: var(--tinta); font-weight: 500; }
 .descarga.error { color: inherit; }
 .rechazo { display: block; color: var(--error); overflow-wrap: anywhere; }
 .descarga.error .estado, .descarga.perdido .estado { grid-column: 1 / -1; color: var(--error); }
@@ -195,11 +214,11 @@ progress {
   overflow: hidden;
   appearance: none;
   background: var(--linea);
-  accent-color: var(--acento);
+  accent-color: var(--coral);
 }
 progress::-webkit-progress-bar { background: var(--linea); }
-progress::-webkit-progress-value { background: var(--acento); }
-progress::-moz-progress-bar { background: var(--acento); }
+progress::-webkit-progress-value { background: var(--coral); }
+progress::-moz-progress-bar { background: var(--coral); }
 
 @media (max-width: 860px) {
   .fila { grid-template-columns: 1fr auto auto; row-gap: 4px; }
