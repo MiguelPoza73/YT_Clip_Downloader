@@ -37,30 +37,65 @@ def validar_tramo(inicio: int, fin: int, duracion: int) -> None:
         raise ErrorUsuario("El fin supera la duración del vídeo.")
 
 
-def id_de_enlace(enlace: str) -> str:
-    """Devuelve el identificador del vídeo e ignora el resto del enlace."""
-    error = ErrorUsuario("Pega el enlace de un vídeo de YouTube.")
+def es_tiktok(id: str) -> bool:
+    """Los identificadores de TikTok son números largos; los de YouTube, 11 caracteres."""
+    return re.fullmatch(r"[0-9]{15,21}", id) is not None
+
+
+def validar_id(id: str) -> str:
+    """Devuelve el mismo identificador si puede ser de un vídeo de YouTube o de TikTok."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{11}", id) and not es_tiktok(id):
+        raise ErrorUsuario("Pega el enlace de un vídeo de YouTube o de TikTok.")
+    return id
+
+
+def _partir(enlace: str) -> tuple[str, list[str], str]:
+    """Servidor, partes de la ruta y consulta de un enlace; vacíos si no es de una web."""
     texto = enlace.strip()
     if "://" not in texto:
         texto = "https://" + texto
     try:
         url = urlparse(texto)
-        servidor = url.hostname
+        servidor = url.hostname or ""
     except ValueError:
-        raise error from None
-    ruta = url.path.strip("/").split("/")
+        return "", [], ""
+    if url.scheme not in ("http", "https"):
+        return "", [], ""
+    return servidor, url.path.strip("/").split("/"), url.query
+
+
+def id_de_enlace(enlace: str) -> str:
+    """Devuelve el identificador del vídeo e ignora el resto del enlace."""
+    servidor, ruta, consulta = _partir(enlace)
     video = ""
-    if url.scheme in ("http", "https"):
-        if servidor == "youtu.be":
-            video = ruta[0]
-        elif servidor in ("youtube.com", "www.youtube.com", "m.youtube.com"):
-            if ruta == ["watch"]:
-                video = parse_qs(url.query).get("v", [""])[0]
-            elif len(ruta) == 2 and ruta[0] in ("shorts", "live"):
-                video = ruta[1]
-    if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video):
-        raise error
-    return video
+    if servidor == "youtu.be":
+        video = ruta[0]
+    elif servidor in ("youtube.com", "www.youtube.com", "m.youtube.com"):
+        if ruta == ["watch"]:
+            video = parse_qs(consulta).get("v", [""])[0]
+        elif len(ruta) == 2 and ruta[0] in ("shorts", "live"):
+            video = ruta[1]
+    elif servidor in ("tiktok.com", "www.tiktok.com", "m.tiktok.com"):
+        if len(ruta) == 3 and ruta[0].startswith("@"):
+            if ruta[1] == "photo":
+                raise ErrorUsuario("Esa publicación de TikTok es de fotos, no un vídeo.")
+            if ruta[1] == "video":
+                video = ruta[2]
+    return validar_id(video)
+
+
+def enlace_corto(enlace: str) -> str | None:
+    """El enlace que da Compartir en TikTok, ya limpio; `None` si es de otro tipo.
+
+    No lleva el identificador del vídeo: hay que preguntárselo a TikTok.
+    """
+    servidor, ruta, _ = _partir(enlace)
+    if servidor in ("tiktok.com", "www.tiktok.com") and len(ruta) == 2 and ruta[0] == "t":
+        servidor = "vm.tiktok.com"
+        ruta = ruta[1:]
+    if servidor in ("vm.tiktok.com", "vt.tiktok.com") and re.fullmatch(r"[A-Za-z0-9]{5,20}", ruta[0]):
+        return f"https://{servidor}/{ruta[0]}/"
+    return None
 
 
 def nombre_seguro(titulo: str) -> str:

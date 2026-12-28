@@ -59,11 +59,11 @@ def _calidad(datos: Video | Fuentes) -> tuple[int, int]:
 
 def con_calidad[T: (Video, Fuentes)](consultar: Callable[[str], T], anunciado: Video) -> T:
     """Lo que da `consultar`, con al menos la calidad de `anunciado`; si no, `ErrorUsuario`."""
-    for _ in range(2):  # a veces YouTube ofrece menos en una sola consulta
+    for _ in range(2):  # a veces se ofrece menos en una sola consulta
         datos = consultar(anunciado.id)
         if _calidad(datos) >= _calidad(anunciado):
             return datos
-    raise ErrorUsuario("Ahora mismo YouTube ofrece este vídeo con menos calidad de la anunciada. "
+    raise ErrorUsuario("Ahora mismo este vídeo se ofrece con menos calidad de la anunciada. "
                        "Vuelve a intentarlo más tarde, o carga el vídeo otra vez para ver la "
                        "calidad que hay ahora.")
 
@@ -117,13 +117,14 @@ class Cola:
             pendiente = self._pendientes.get()
             if self._cerrando.is_set():
                 return
-            clip = pendiente[0]
+            clip, video = pendiente[:2]
             try:
                 self._sacar(*pendiente)
             except Cancelado:
                 return
             except Exception as e:
-                self._cambiar(clip, estado="error", error=youtube.traducir_error(e))
+                self._cambiar(clip, estado="error", 
+                              error=youtube.traducir_error(e, youtube.sitio(video.id)))
                 registrar(e)
             else:
                 self._cambiar(clip, estado="listo", progreso=1.0)

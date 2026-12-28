@@ -261,3 +261,80 @@ def test_yt_dlp_no_escribe_en_la_consola_y_conserva_el_error(monkeypatch, tmp_pa
 
 def test_traducir_respeta_los_errores_propios():
     assert traducir_error(ErrorUsuario("El fin supera la duración.")) == "El fin supera la duración."
+
+
+# TikTok
+
+TIKTOK = "7039716639834656002"
+
+
+def _elegir_tiktok(monkeypatch, *formatos, cookie=None):
+    vistas = []
+
+    def extraer(ydl, url, download=True):
+        vistas.append((url, download))
+        if cookie:
+            ydl.cookiejar.set_cookie(youtube.yt_dlp.cookies.http.cookiejar.Cookie(
+                0, "tt", cookie, None, False, ".tiktok.com", True, True, "/", True, True,
+                None, False, None, None, {}))
+        return ydl.process_ie_result({
+            "id": TIKTOK, "title": "x", "duration": 11, "extractor": "TikTok",
+            "extractor_key": "TikTok", "formats": list(formatos)}, download=False)
+
+    monkeypatch.setattr(youtube.yt_dlp.YoutubeDL, "extract_info", extraer)
+    return vistas
+
+
+def _tiktok(id, ancho, **datos):
+    return {"format_id": id, "url": f"https://v.tiktok.com/{id}", "ext": "mp4",
+            "vcodec": "h265", "acodec": "aac", "width": ancho,
+            "height": ancho * 16 // 9 if ancho else None,
+            "http_headers": {"Referer": "r"}, **datos}
+
+
+def test_tiktok_elige_la_mejor_imagen_sin_marca_de_agua(monkeypatch):
+    vistas = _elegir_tiktok(
+        monkeypatch,
+        _tiktok("audio", None, vcodec="none"), _tiktok("play", 576, vcodec="h264"),
+        _tiktok("bueno", 1080), _tiktok("ilegible", 1440, vcodec="bytevc2"),
+        _tiktok("download", 2160), cookie="anonima")
+    assert consultar(TIKTOK) == Video(id=TIKTOK, titulo="x", duracion=11, alto=1080, fps=None)
+    fuentes = fuentes_clip(TIKTOK)
+    assert fuentes.video.url == "https://v.tiktok.com/bueno" and fuentes.audio is None
+    assert fuentes.video.cabeceras["Referer"] == "r"
+    assert fuentes.video.cabeceras["Cookie"] == "tt=anonima"
+    assert vistas == [(f"https://www.tiktok.com/@_/video/{TIKTOK}", False)] * 2
+
+
+def test_tiktok_solo_con_marca_de_agua(monkeypatch):
+    _elegir_tiktok(monkeypatch, _tiktok("download", 1080))
+    with pytest.raises(YoutubeDLError) as error:
+        consultar(TIKTOK)
+    assert "ninguna versión" in traducir_error(error.value)
+
+
+def test_enlace_corto_de_tiktok(monkeypatch):
+    monkeypatch.setattr(youtube, "_preguntar", lambda url, **_: {
+        "url": f"https://www.tiktok.com/@x/video/{TIKTOK}?share=1"})
+    assert youtube.id_de_enlace_corto("https://vm.tiktok.com/ZTR45GpSF/") == TIKTOK
+
+
+def test_enlace_corto_que_no_lleva_a_un_video(monkeypatch):
+    def preguntar(url, **_):
+        raise youtube.yt_dlp.utils.UnsupportedError("https://www.tiktok.com/")
+
+    monkeypatch.setattr(youtube, "_preguntar", preguntar)
+    with pytest.raises(ErrorUsuario, match="Pega el enlace"):
+        youtube.id_de_enlace_corto("https://vm.tiktok.com/ZTR45GpSF/")
+
+
+@pytest.mark.parametrize("crudo,parte", [
+    ("Your IP address is blocked from accessing this post", "TikTok no deja ver"),
+    ("TikTok is requiring login for access to this content", "TikTok obliga a iniciar sesión"),
+    ("This post may not be comfortable for some audiences. Log in for access",
+     "TikTok obliga a iniciar sesión"),
+    ("Video not available, status code 10204", "no está disponible"),
+    ("HTTP Error 403: Forbidden", "TikTok ha rechazado")])
+def test_traducir_tiktok(crudo, parte):
+    mensaje = traducir_error(DownloadError(crudo), youtube.sitio(TIKTOK))
+    assert parte in mensaje and "YouTube" not in mensaje

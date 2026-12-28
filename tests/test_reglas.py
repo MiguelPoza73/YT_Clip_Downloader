@@ -1,6 +1,6 @@
 import pytest
 
-from clips.reglas import (ErrorUsuario, id_de_enlace, leer_tiempo, nombre_clip,
+from clips.reglas import (ErrorUsuario, enlace_corto, es_tiktok, id_de_enlace, leer_tiempo, nombre_clip,
                           nombre_seguro, ruta_libre, validar_tramo)
 
 
@@ -24,8 +24,32 @@ def test_tramo_invalido(a, b):
     "https://m.youtube.com/watch?v=aqz-KE-bpKQ", "youtube.com/live/aqz-KE-bpKQ"])
 def test_id(e): assert id_de_enlace(e) == "aqz-KE-bpKQ"
 
+@pytest.mark.parametrize("e", [
+    "https://www.tiktok.com/@cookierun_dev/video/7039716639834656002?is_from_webapp=1&lang=es",
+    "tiktok.com/@a.b/video/7039716639834656002", "https://m.tiktok.com/@x/video/7039716639834656002/"])
+def test_id_de_tiktok(e): assert id_de_enlace(e) == "7039716639834656002"
+
+def test_tiktok_de_fotos():
+    with pytest.raises(ErrorUsuario, match="fotos"):
+        id_de_enlace("https://www.tiktok.com/@x/photo/7039716639834656002")
+
+@pytest.mark.parametrize("e,corto", [
+    ("https://vm.tiktok.com/ZTR45GpSF/", "https://vm.tiktok.com/ZTR45GpSF/"),
+    (" vt.tiktok.com/ZSe4FqkKd?x=1", "https://vt.tiktok.com/ZSe4FqkKd/"),
+    ("https://www.tiktok.com/t/ZTR45GpSF/", "https://vm.tiktok.com/ZTR45GpSF/"),
+    ("https://vm.tiktok.com/", None), ("https://vm.tiktok.com.malo.com/ZTR45GpSF/", None),
+    ("https://www.tiktok.com/@x/video/7039716639834656002", None),
+    ("https://youtu.be/aqz-KE-bpKQ", None), ("", None)])
+def test_enlace_corto(e, corto): assert enlace_corto(e) == corto
+
+def test_es_tiktok():
+    assert es_tiktok("7039716639834656002")
+    assert not es_tiktok("12345678901")  # también puede ser un vídeo de YouTube
+
 @pytest.mark.parametrize("e", ["", "hola", "https://vimeo.com/1",
-    "https://youtube.com.malo.com/watch?v=aqz-KE-bpKQ", "https://www.youtube.com/playlist?list=PL1"])
+    "https://youtube.com.malo.com/watch?v=aqz-KE-bpKQ",
+    "https://tiktok.com.malo.com/@x/video/7039716639834656002", "https://www.tiktok.com/@x",
+    "https://www.tiktok.com/@x/video/abc", "ftp://www.tiktok.com/@x/video/7039716639834656002", "https://www.youtube.com/playlist?list=PL1"])
 def test_enlace_invalido(e):
     with pytest.raises(ErrorUsuario): id_de_enlace(e)
 

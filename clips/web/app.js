@@ -140,6 +140,63 @@ let previa = null; // tramo que se está viendo: {inicio, fin, llegado, desde, a
 let plazo = 0;
 let api = null;
 
+const TERMINADO = 0; // estado de los dos reproductores al acabar el vídeo
+const esTiktok = (id) => /^[0-9]{15,21}$/.test(id);
+
+/** El reproductor oficial de TikTok, manejado con los mismos métodos que el de YouTube. */
+class ReproductorTiktok {
+  #marco = document.createElement("iframe");
+  #estado = -1;
+  #tiempo = 0;
+  #medido = 0; // cuándo se supo #tiempo
+
+  constructor(hueco, { videoId, events }) {
+    this.eventos = events;
+    this.#marco.src = `https://www.tiktok.com/player/v1/${videoId}?rel=0&description=0&music_info=0`;
+    this.#marco.allow = "autoplay; fullscreen; encrypted-media";
+    window.addEventListener("message", this.#recibir);
+    hueco.replaceWith(this.#marco);
+  }
+
+  #recibir = ({ source, origin, data }) => {
+    if (source !== this.#marco.contentWindow || origin !== "https://www.tiktok.com") return;
+    if (data?.type === "onPlayerReady") this.eventos.onReady();
+    else if (data?.type === "onError" || data?.type === "onPlayerError") this.eventos.onError({});
+    else if (data?.type === "onStateChange") {
+      this.#fijar(this.getCurrentTime());
+      this.#estado = data.value;
+    } else if (data?.type === "onCurrentTime") this.#fijar(data.value.currentTime);
+  };
+
+  #fijar(tiempo) {
+    this.#tiempo = tiempo;
+    this.#medido = performance.now();
+  }
+
+  #mandar(type, value) {
+    this.#marco.contentWindow.postMessage({ type, value, "x-tiktok-player": true },
+      "https://www.tiktok.com");
+  }
+
+  /** TikTok solo dice el tiempo de vez en cuando: entre avisos se calcula. */
+  getCurrentTime() {
+    const desde = this.#estado === 1 ? (performance.now() - this.#medido) / 1000 : 0;
+    return this.#tiempo + Math.min(desde, 1);
+  }
+
+  seekTo(segundos) { this.#mandar("seekTo", segundos); }
+  playVideo() { this.#mandar("play"); }
+  pauseVideo() { this.#mandar("pause"); }
+  getPlaybackRate() { return 1; }
+  getPlayerState() { return this.#estado; }
+  getIframe() { return this.#marco; }
+
+  destroy() {
+    window.removeEventListener("message", this.#recibir);
+    this.#marco.remove();
+  }
+}
+
 function cargarApi() {
   api ??= new Promise((resolver, rechazar) => {
     window.onYouTubeIframeAPIReady = resolver;
@@ -157,7 +214,7 @@ function cargarApi() {
 
 async function prepararReproductor() {
   const este = video;
-  const sinCargar = () => sinReproductor("No se ha podido cargar la vista previa de YouTube.");
+  const sinCargar = () => sinReproductor("No se ha podido cargar la vista previa.");
   previa = null;
   listo = false;
   reproductor?.destroy();
@@ -168,7 +225,7 @@ async function prepararReproductor() {
   clearTimeout(plazo);
   plazo = setTimeout(sinCargar, ESPERA_REPRODUCTOR);
   try {
-    await cargarApi();
+    if (!esTiktok(este.id)) await cargarApi();
   } catch {
     if (este === video) sinCargar();
     return;
@@ -176,7 +233,7 @@ async function prepararReproductor() {
   if (este !== video) return;
   const hueco = document.createElement("div");
   $("pantalla").replaceChildren(hueco);
-  const nuevo = new YT.Player(hueco, {
+  const nuevo = new (esTiktok(este.id) ? ReproductorTiktok : YT.Player)(hueco, {
     videoId: este.id,
     playerVars: { rel: 0, playsinline: 1, hl: "es", origin: location.origin },
     events: {
@@ -193,7 +250,7 @@ async function prepararReproductor() {
         if (nuevo !== reproductor) return;
         sinReproductor([101, 150, 153].includes(data)
           ? "Este vídeo no permite vista previa."
-          : "La vista previa de YouTube ha fallado.");
+          : "La vista previa ha fallado.");
       },
     },
   });
@@ -230,7 +287,7 @@ function vigilarPrevia() {
   if (alInicio && (!previa.llegado || ahora - previa.desde < 5000)) {
     // El reproductor tarda un poco en ir al inicio: ese salto es el que hemos pedido.
     previa.llegado = true;
-  } else if (salto || reproductor.getPlayerState() === YT.PlayerState.ENDED && previa.llegado) {
+  } else if (salto || reproductor.getPlayerState() === TERMINADO && previa.llegado) {
     previa = null;
   } else if (previa.llegado && tiempo >= previa.fin) {
     reproductor.pauseVideo();

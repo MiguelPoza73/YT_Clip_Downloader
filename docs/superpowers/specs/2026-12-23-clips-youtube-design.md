@@ -86,3 +86,14 @@ Piezas separadas: validación de tiempos, consulta del vídeo, descarga y corte,
 ## A criterio de quien lo construya
 
 Aspecto visual, librería del servidor, ajustes exactos de ffmpeg y forma de mostrar el progreso.
+
+## Ampliación: TikTok (2026-12-28)
+
+Pedida por el usuario porque YouTube bloquea las consultas de yt-dlp desde el 25 de diciembre.
+
+- Mismas reglas que con YouTube: solo el tramo pedido, de 1 a 60 segundos, corte exacto y la mayor resolución. Mismo campo de enlace y misma carpeta.
+- Enlaces normales y los cortos de Compartir (`vm.tiktok.com`, `vt.tiktok.com`, `tiktok.com/t/`).
+- Nunca la versión con marca de agua. TikTok no dice los fotogramas por segundo, así que se muestra solo la resolución.
+- Vista previa con el reproductor oficial de TikTok. Si falla, se escriben los tiempos.
+- **Excepción a «sin cookies»:** TikTok solo sirve el vídeo si se le devuelve la cookie anónima que da con la página. No es de ninguna cuenta y no se guarda. Sigue excluido usar la sesión del usuario.
+- Sigue excluido saltarse comprobaciones contra robots, en los dos sitios.

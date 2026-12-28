@@ -35,7 +35,7 @@ _LECTURA_CORTADA = ("Error during demuxing",
                     "corrupt input packet")  # paquete a medias (HLS o MP4)
 _SIN_ABRIR = ("Error opening input: I/O error",
               "Error opening input: Error number -138")  # tiempo agotado
-_ERROR_CONEXION = "Se ha perdido la conexión con YouTube. Vuelve a intentarlo."
+_ERROR_CONEXION = "Se ha perdido la conexión durante la descarga. Vuelve a intentarlo."
 
 
 class Cancelado(Exception):
@@ -152,7 +152,7 @@ def _ejecutar(orden: list[str], directas: int, duracion: int,
     texto = re.sub(r"https?://\S+", "<dirección>", "".join(errores))
     cortada = (any(e in texto for e in _LECTURA_CORTADA) or _directa_perdida(texto, directas)
                or atascado.is_set() and proceso.returncode != 0)
-    # Un rechazo de YouTube (403) no es un problema de conexión.
+    # Un rechazo del sitio (403) no es un problema de conexión.
     rechazos = [linea for linea in texto.splitlines() if "HTTP error 403" in linea]
     if not rechazos and (cortada or any(e in texto for e in _SIN_ABRIR)):
         raise ErrorUsuario(_ERROR_CONEXION)

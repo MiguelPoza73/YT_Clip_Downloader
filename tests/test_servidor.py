@@ -112,6 +112,26 @@ def test_flujo_completo(cliente, cola):
     assert all((cola.carpeta / c["nombre"]).exists() for c in clips)
 
 
+def test_enlace_corto_de_tiktok(cliente, creados, monkeypatch):
+    id = "7039716639834656002"
+    monkeypatch.setattr(youtube, "id_de_enlace_corto", lambda enlace: id)
+    monkeypatch.setattr(youtube, "consultar", lambda id: replace(VIDEO, id=id, fps=None))
+    respuesta = cliente.post("/api/video", json={"enlace": "https://vm.tiktok.com/ZTR45GpSF/"})
+    assert respuesta.json["id"] == id
+    pedido = {"id": id, "alto": 2160, "fps": None, "clips": [CLIP]}
+    assert cliente.post("/api/trabajos", json=pedido).status_code == 200
+    assert creados[0][0].id == id
+
+
+def test_fallo_de_tiktok_no_culpa_a_youtube(cliente, monkeypatch, capsys):
+    def fallar(_):
+        raise RuntimeError("HTTP Error 403: Forbidden")
+
+    monkeypatch.setattr(youtube, "id_de_enlace_corto", fallar)
+    mensaje = _error(cliente.post("/api/video", json={"enlace": "vm.tiktok.com/ZTR45GpSF"}), 502)
+    assert "TikTok ha rechazado" in mensaje
+
+
 def test_trabajo_desconocido(cliente):
     assert "trabajo" in _error(cliente.get("/api/trabajos/nada"), 404)
 

@@ -9,6 +9,7 @@ GET /api/ping
 POST /api/video
     Entrada: {"enlace": "https://youtu.be/aqz-KE-bpKQ"}
     200: {"id": "aqz-KE-bpKQ", "titulo": "...", "duracion": 634, "alto": 2160, "fps": 60}
+        También vale un enlace de TikTok, normal o de Compartir; su `id` es un número largo.
         `duracion` en segundos. `alto` es la dimensión menor: 2160 y 60 son "2160p60".
         `fps` es null si no se sabe.
 
@@ -19,7 +20,7 @@ POST /api/trabajos
         De 1 a 20 clips; los tiempos son siempre textos: "80", "1:20" o "1:02:05".
     200: {"trabajo": "<id del trabajo>"}
         Si algún clip no es válido, no se crea ninguno.
-    400: también si YouTube ofrece ahora menos calidad que esa; si ofrece más, se usa.
+    400: también si el vídeo se ofrece ahora con menos calidad que esa; si ofrece más, se usa.
 
 GET /api/trabajos/<id del trabajo>
     200: [{"nombre": "Título [1.20-2.05].mp4", "estado": "descargando", "progreso": 0.42,
@@ -35,7 +36,7 @@ POST /api/carpeta
     200: {}; abre en Windows la carpeta de los clips.
 
 Los errores son siempre {"error": "texto para enseñar"}: 400 si lo pedido no es válido,
-403 si la petición viene de otra página, 404 si no existe, 502 si falla YouTube y 500 si
+403 si la petición viene de otra página, 404 si no existe, 502 si falla YouTube o TikTok y 500 si
 falla este programa o no se puede abrir la carpeta.
 """
 import os
@@ -46,25 +47,30 @@ from flask import Flask, jsonify, request
 from werkzeug.exceptions import HTTPException
 
 from clips import youtube
-from clips.reglas import ErrorUsuario, id_de_enlace, leer_tiempo, validar_tramo
+from clips.reglas import ErrorUsuario, enlace_corto, id_de_enlace, leer_tiempo, validar_id, validar_tramo
 from clips.trabajos import Cola, con_calidad, registrar
 from clips.youtube import Video
 
 MAXIMO_CLIPS = 20
 
 
-class _ErrorYouTube(Exception):
-    """Fallo al consultar YouTube, con el texto ya traducido."""
+class _ErrorSitio(Exception):
+    """Fallo al consultar YouTube o TikTok, con el texto ya traducido."""
 
 
-def _consultar(id: str) -> Video:
+def _preguntar(funcion, dato: str, sitio: str):
+    """`funcion(dato)`, que consulta YouTube o TikTok, con sus fallos ya traducidos."""
     try:
-        return youtube.consultar(id)
+        return funcion(dato)
     except ErrorUsuario:
         raise
     except Exception as e:
         registrar(e)
-        raise _ErrorYouTube(youtube.traducir_error(e)) from e
+        raise _ErrorSitio(youtube.traducir_error(e, sitio)) from e
+
+
+def _consultar(id: str) -> Video:
+    return _preguntar(youtube.consultar, id, youtube.sitio(id))
 
 
 def _campo(datos, nombre: str, tipo: type | UnionType):
@@ -94,7 +100,7 @@ def crear_app(cola: Cola, puerto: int) -> Flask:
 
     @app.after_request
     def poner_cabeceras(respuesta):
-        # El reproductor de YouTube necesita saber desde qué página se usa.
+        # Los reproductores necesitan saber desde qué página se usa.
         respuesta.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
         # Ninguna otra página puede mostrar esta dentro de un marco.
         respuesta.headers["Content-Security-Policy"] = "frame-ancestors 'none'"
@@ -106,7 +112,7 @@ def crear_app(cola: Cola, puerto: int) -> Flask:
             return _error(str(e), 400)
         if isinstance(e, HTTPException):
             return _error("No existe." if e.code == 404 else "La petición no es válida.", e.code)
-        if isinstance(e, _ErrorYouTube):
+        if isinstance(e, _ErrorSitio):
             return _error(str(e), 502)
         registrar(e)
         return _error("Ha ocurrido un error interno. Vuelve a intentarlo.", 500)
@@ -122,19 +128,22 @@ def crear_app(cola: Cola, puerto: int) -> Flask:
     @app.post("/api/video")
     def video():
         enlace = _campo(request.get_json(), "enlace", str)
-        return asdict(_consultar(id_de_enlace(enlace)))
+        corto = enlace_corto(enlace)
+        id = (_preguntar(youtube.id_de_enlace_corto, corto, "TikTok") if corto
+              else id_de_enlace(enlace))
+        return asdict(_consultar(id))
 
     @app.post("/api/trabajos")
     def crear_trabajo():
         datos = request.get_json()
-        id = id_de_enlace("https://youtu.be/" + _campo(datos, "id", str))
+        id = validar_id(_campo(datos, "id", str))
         alto, fps = _campo(datos, "alto", int), _campo(datos, "fps", int | None)
         clips = _campo(datos, "clips", list)
         if not 1 <= len(clips) <= MAXIMO_CLIPS:
             raise ErrorUsuario(f"Pide entre 1 y {MAXIMO_CLIPS} clips.")
         tramos = [(leer_tiempo(_campo(clip, "inicio", str)), leer_tiempo(_campo(clip, "fin", str)))
                   for clip in clips]
-        # El título y la duración los dice YouTube, no la página.
+        # El título y la duración los dice el sitio, no la página.
         anunciado = Video(id, titulo="", duracion=0, alto=alto, fps=fps)
         video = replace(con_calidad(_consultar, anunciado), alto=alto, fps=fps)
         for inicio, fin in tramos:
