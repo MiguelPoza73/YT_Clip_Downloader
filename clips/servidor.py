@@ -35,6 +35,10 @@ POST /api/carpeta
     Entrada: {}
     200: {}; abre en Windows la carpeta de los clips.
 
+GET /api/previa/<id de TikTok>
+    El vídeo, para verlo en la página; admite Range. Se lee de TikTok según lo pide el
+    navegador y no se guarda. 404 si antes no se ha consultado con /api/video.
+
 Los errores son siempre {"error": "texto para enseñar"}: 400 si lo pedido no es válido,
 403 si la petición viene de otra página, 404 si no existe, 502 si falla YouTube o TikTok y 500 si
 falla este programa o no se puede abrir la carpeta.
@@ -43,7 +47,8 @@ import os
 from dataclasses import asdict, replace
 from types import UnionType
 
-from flask import Flask, jsonify, request
+import requests
+from flask import Flask, Response, jsonify, request
 from werkzeug.exceptions import HTTPException
 
 from clips import youtube
@@ -52,6 +57,7 @@ from clips.trabajos import Cola, con_calidad, registrar
 from clips.youtube import Video
 
 MAXIMO_CLIPS = 20
+ESPERA_PREVIA = 20  # segundos sin recibir nada
 
 
 class _ErrorSitio(Exception):
@@ -104,6 +110,7 @@ def crear_app(cola: Cola, puerto: int) -> Flask:
         respuesta.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
         # Ninguna otra página puede mostrar esta dentro de un marco.
         respuesta.headers["Content-Security-Policy"] = "frame-ancestors 'none'"
+        respuesta.headers["Cross-Origin-Resource-Policy"] = "same-origin"
         return respuesta
 
     @app.errorhandler(Exception)
@@ -132,6 +139,29 @@ def crear_app(cola: Cola, puerto: int) -> Flask:
         id = (_preguntar(youtube.id_de_enlace_corto, corto, "TikTok") if corto
               else id_de_enlace(enlace))
         return asdict(_consultar(id))
+
+    @app.get("/api/previa/<id>")
+    def ver_previa(id):
+        fuente = youtube.previa(id)
+        if not fuente:
+            return _error("Carga el vídeo otra vez para verlo.", 404)
+        cabeceras = dict(fuente.cabeceras)
+        if "Range" in request.headers:
+            cabeceras["Range"] = request.headers["Range"]
+        try:
+            origen = requests.get(fuente.url, headers=cabeceras, stream=True, timeout=ESPERA_PREVIA)
+        except requests.RequestException as e:
+            registrar(e)
+            return _error("No se ha podido cargar la vista previa.", 502)
+        if origen.status_code not in (200, 206):
+            origen.close()
+            return _error("No se ha podido cargar la vista previa.", 502)
+        respuesta = Response(origen.iter_content(64 * 1024), origen.status_code, {
+            nombre: origen.headers[nombre]
+            for nombre in ("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges")
+            if nombre in origen.headers})
+        respuesta.call_on_close(origen.close)
+        return respuesta
 
     @app.post("/api/trabajos")
     def crear_trabajo():

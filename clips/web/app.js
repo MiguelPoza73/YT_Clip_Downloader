@@ -143,57 +143,35 @@ let api = null;
 const TERMINADO = 0; // estado de los dos reproductores al acabar el vídeo
 const esTiktok = (id) => /^[0-9]{15,21}$/.test(id);
 
-/** El reproductor oficial de TikTok, manejado con los mismos métodos que el de YouTube. */
+/** Un vídeo de TikTok en el reproductor del navegador, con los mismos métodos que el de YouTube. */
 class ReproductorTiktok {
-  #marco = document.createElement("iframe");
-  #estado = -1;
-  #tiempo = 0;
-  #medido = 0; // cuándo se supo #tiempo
+  #nodo = document.createElement("video");
 
   constructor(hueco, { videoId, events }) {
-    this.eventos = events;
-    this.#marco.src = `https://www.tiktok.com/player/v1/${videoId}?rel=0&description=0&music_info=0`;
-    this.#marco.allow = "autoplay; fullscreen; encrypted-media";
-    window.addEventListener("message", this.#recibir);
-    hueco.replaceWith(this.#marco);
+    this.#nodo.controls = true;
+    this.#nodo.playsInline = true;
+    this.#nodo.addEventListener("loadedmetadata", () => {
+      $("pantalla").classList.toggle("vertical", this.#nodo.videoHeight > this.#nodo.videoWidth);
+      events.onReady();
+    }, { once: true });
+    this.#nodo.addEventListener("error", () => events.onError({}));
+    this.#nodo.src = `/api/previa/${videoId}`;
+    hueco.replaceWith(this.#nodo);
   }
 
-  #recibir = ({ source, origin, data }) => {
-    if (source !== this.#marco.contentWindow || origin !== "https://www.tiktok.com") return;
-    if (data?.type === "onPlayerReady") this.eventos.onReady();
-    else if (data?.type === "onError" || data?.type === "onPlayerError") this.eventos.onError({});
-    else if (data?.type === "onStateChange") {
-      this.#fijar(this.getCurrentTime());
-      this.#estado = data.value;
-    } else if (data?.type === "onCurrentTime") this.#fijar(data.value.currentTime);
-  };
-
-  #fijar(tiempo) {
-    this.#tiempo = tiempo;
-    this.#medido = performance.now();
-  }
-
-  #mandar(type, value) {
-    this.#marco.contentWindow.postMessage({ type, value, "x-tiktok-player": true },
-      "https://www.tiktok.com");
-  }
-
-  /** TikTok solo dice el tiempo de vez en cuando: entre avisos se calcula. */
-  getCurrentTime() {
-    const desde = this.#estado === 1 ? (performance.now() - this.#medido) / 1000 : 0;
-    return this.#tiempo + Math.min(desde, 1);
-  }
-
-  seekTo(segundos) { this.#mandar("seekTo", segundos); }
-  playVideo() { this.#mandar("play"); }
-  pauseVideo() { this.#mandar("pause"); }
-  getPlaybackRate() { return 1; }
-  getPlayerState() { return this.#estado; }
-  getIframe() { return this.#marco; }
+  getCurrentTime() { return this.#nodo.currentTime; }
+  seekTo(segundos) { this.#nodo.currentTime = segundos; }
+  playVideo() { this.#nodo.play().catch(() => {}); } // falla si se pausa antes de empezar
+  pauseVideo() { this.#nodo.pause(); }
+  getPlaybackRate() { return this.#nodo.playbackRate; }
+  getPlayerState() { return this.#nodo.ended ? TERMINADO : 1; }
+  getIframe() { return this.#nodo; }
 
   destroy() {
-    window.removeEventListener("message", this.#recibir);
-    this.#marco.remove();
+    this.#nodo.removeAttribute("src"); // deja de descargar
+    this.#nodo.load();
+    this.#nodo.remove();
+    $("pantalla").classList.remove("vertical");
   }
 }
 

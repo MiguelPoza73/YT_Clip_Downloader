@@ -123,6 +123,51 @@ def test_enlace_corto_de_tiktok(cliente, creados, monkeypatch):
     assert creados[0][0].id == id
 
 
+@pytest.fixture
+def origen(monkeypatch):
+    """Servidor que hace de TikTok: exige la cookie y atiende Range."""
+    class Atender(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.headers["Cookie"] != "tt=1":
+                self.send_error(403)
+                return
+            datos, tramo = b"0123456789", self.headers["Range"]
+            self.send_response(206 if tramo else 200)
+            if tramo:
+                datos = datos[4:]
+                self.send_header("Content-Range", "bytes 4-9/10")
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Content-Length", str(len(datos)))
+            self.send_header("Set-Cookie", "secreta=1")
+            self.end_headers()
+            self.wfile.write(datos)
+
+        def log_message(self, *_):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Atender) as web:
+        threading.Thread(target=web.serve_forever, args=(0.01,), daemon=True).start()
+        yield f"http://127.0.0.1:{web.server_port}/v"
+        web.shutdown()
+
+
+def test_vista_previa(cliente, monkeypatch, origen):
+    monkeypatch.setattr(youtube, "previa", lambda id: Fuente(origen, {"Cookie": "tt=1"}))
+    entera = cliente.get("/api/previa/7039716639834656002")
+    assert (entera.status_code, entera.data, entera.mimetype) == (200, b"0123456789", "video/mp4")
+    assert "Set-Cookie" not in entera.headers
+    trozo = cliente.get("/api/previa/7039716639834656002", headers={"Range": "bytes=4-"})
+    assert (trozo.status_code, trozo.data) == (206, b"456789")
+    assert trozo.headers["Content-Range"] == "bytes 4-9/10"
+
+
+def test_vista_previa_rechazada_o_sin_consultar(cliente, monkeypatch, origen):
+    monkeypatch.setattr(youtube, "previa", lambda id: Fuente(origen, {}))
+    _error(cliente.get("/api/previa/7039716639834656002"), 502)
+    monkeypatch.setattr(youtube, "previa", lambda id: None)
+    _error(cliente.get("/api/previa/7039716639834656002"), 404)
+
+
 def test_fallo_de_tiktok_no_culpa_a_youtube(cliente, monkeypatch, capsys):
     def fallar(_):
         raise RuntimeError("HTTP Error 403: Forbidden")
@@ -331,7 +376,7 @@ def arrancar(monkeypatch, tmp_path):
     """Ejecuta `main` sin abrir el navegador ni quedarse sirviendo."""
     hechos = {"abiertas": [], "servidos": []}
 
-    def servir(app, sockets):
+    def servir(app, sockets, threads):
         hechos["servidos"].append(sockets[0].getsockname())
         sockets[0].close()
 

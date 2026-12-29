@@ -125,7 +125,8 @@ h1 { font-size: 1.625rem; line-height: 1.2; letter-spacing: -.02em; }
   border-radius: 12px;
   background: var(--pantalla);
 }
-#pantalla iframe { display: block; width: 100%; height: 100%; border: 0; }
+#pantalla.vertical { height: clamp(300px, 100vh - 350px, 640px); aspect-ratio: auto; }
+#pantalla iframe, #pantalla video { display: block; width: 100%; height: 100%; border: 0; }
 #aviso-reproductor:not(:empty) { margin-top: 8px; }
 .ficha { display: flex; align-items: baseline; justify-content: space-between; gap: 20px; padding: 10px 0; }
 .ficha h2 { min-width: 0; font-size: 1.25rem; line-height: 1.3; overflow-wrap: anywhere; }
@@ -234,7 +235,7 @@ progress::-moz-progress-bar { background: var(--coral); }
   #error-enlace { grid-column: 1; }
   #formulario { flex-wrap: wrap; gap: 6px 10px; }
   #formulario label { width: 100%; }
-  #pantalla { height: auto; aspect-ratio: 16 / 9; }
+  #pantalla:not(.vertical) { height: auto; aspect-ratio: 16 / 9; }
   .ficha, .anadir, .accion { flex-direction: column; align-items: stretch; gap: 6px; }
 }
 

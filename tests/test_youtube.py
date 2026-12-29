@@ -279,7 +279,7 @@ def _elegir_tiktok(monkeypatch, *formatos, cookie=None):
                 None, False, None, None, {}))
         return ydl.process_ie_result({
             "id": TIKTOK, "title": "x", "duration": 11, "extractor": "TikTok",
-            "extractor_key": "TikTok", "formats": list(formatos)}, download=False)
+            "extractor_key": "TikTok", "formats": [{**f} for f in formatos]}, download=False)
 
     monkeypatch.setattr(youtube.yt_dlp.YoutubeDL, "extract_info", extraer)
     return vistas
@@ -304,6 +304,25 @@ def test_tiktok_elige_la_mejor_imagen_sin_marca_de_agua(monkeypatch):
     assert fuentes.video.cabeceras["Referer"] == "r"
     assert fuentes.video.cabeceras["Cookie"] == "tt=anonima"
     assert vistas == [(f"https://www.tiktok.com/@_/video/{TIKTOK}", False)] * 2
+
+
+def test_tiktok_guarda_la_version_ligera_para_la_vista_previa(monkeypatch):
+    monkeypatch.setattr(youtube, "_previas", {})
+    _elegir_tiktok(monkeypatch, _tiktok("audio", None, vcodec="none"),
+                   _tiktok("ligero", 576, vcodec="h264"), _tiktok("medio", 720, vcodec="h264"),
+                   _tiktok("bueno", 1080), cookie="anonima")
+    assert youtube.previa(TIKTOK) is None
+    consultar(TIKTOK)
+    assert youtube.previa(TIKTOK).url == "https://v.tiktok.com/ligero"
+    assert youtube.previa(TIKTOK).cabeceras["Cookie"] == "tt=anonima"
+
+
+def test_solo_se_recuerdan_las_ultimas_vistas_previas(monkeypatch):
+    monkeypatch.setattr(youtube, "_previas", {})
+    formato = {"format_id": "p", "url": "u", "vcodec": "h264", "acodec": "aac", "height": 9}
+    for n in range(12):
+        youtube._guardar_previa(str(n), {"formats": [formato]})
+    assert list(youtube._previas) == [str(n) for n in range(2, 12)]
 
 
 def test_tiktok_solo_con_marca_de_agua(monkeypatch):

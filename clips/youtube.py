@@ -108,9 +108,9 @@ def _preguntar(url: str, formato: str | None = None, **mas) -> dict:
             if info.get("extractor") == "TikTok":
                 # TikTok solo sirve el vídeo si se le devuelve la cookie anónima que acaba de
                 # dar con la página. No es de ninguna cuenta ni se guarda.
-                cookie = ydl.cookiejar.get_cookie_header(info["url"])
-                if cookie:
-                    info["http_headers"] = {**(info.get("http_headers") or {}), "Cookie": cookie}
+                for f in (info, *info["formats"]):
+                    if cookie := ydl.cookiejar.get_cookie_header(f["url"]):
+                        f["http_headers"] = {**(f.get("http_headers") or {}), "Cookie": cookie}
             return info
     except YoutubeDLError:
         raise
@@ -154,8 +154,32 @@ def _calidad(info: dict) -> dict:
             "fps": round(info["fps"]) if info.get("fps") else None}
 
 
+# De dónde leer la vista previa de los últimos vídeos de TikTok consultados
+_previas: dict[str, Fuente] = {}
+_MAXIMO_PREVIAS = 10
+
+
+def _guardar_previa(id: str, info: dict) -> None:
+    """Se queda con la versión más ligera que cualquier navegador sabe mostrar."""
+    legibles = [f for f in info["formats"]
+                if f.get("vcodec") == "h264" and f.get("acodec") != "none"
+                and f.get("height") and f["format_id"] != "download"]
+    _previas.pop(id, None)
+    if legibles:
+        f = min(legibles, key=lambda f: f["height"])
+        _previas[id] = Fuente(f["url"], dict(f.get("http_headers") or {}))
+        while len(_previas) > _MAXIMO_PREVIAS:
+            del _previas[next(iter(_previas))]
+
+
+def previa(id: str) -> Fuente | None:
+    return _previas.get(id)
+
+
 def consultar(id: str) -> Video:
     info = _consultar_clip(id)
+    if es_tiktok(id):
+        _guardar_previa(id, info)
     return Video(
         id=id,
         titulo=info["title"],

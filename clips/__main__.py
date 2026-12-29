@@ -79,7 +79,7 @@ def main(puerto: int = PUERTO) -> int:
     print(f"Clips de YouTube está abierto en {direccion}\nPara apagarlo, cierra esta ventana.")
     webbrowser.open(direccion)
     try:
-        waitress.serve(crear_app(cola, puerto), sockets=[zocalo])
+        waitress.serve(crear_app(cola, puerto), sockets=[zocalo], threads=8)
     finally:
         cola.cerrar()
     return 0
