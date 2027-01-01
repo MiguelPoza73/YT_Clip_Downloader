@@ -373,3 +373,15 @@ def test_el_error_se_ve_aunque_falle_el_registro(abrir, monkeypatch):
         trabajo.append(cola.crear(VIDEO, [(10, 12)]))
     _esperar(lambda: vistos)
     assert vistos == ["error"]
+
+
+def test_ocupada(tmp_path, monkeypatch):
+    cola = Cola(tmp_path)
+    try:
+        assert not cola.ocupada()
+        for estados, ocupada in [(["listo", "error"], False), (["listo", "espera"], True),
+                                 (["descargando"], True)]:
+            cola._trabajos["x"] = [{"estado": estado} for estado in estados]
+            assert cola.ocupada() is ocupada
+    finally:
+        cola.cerrar()

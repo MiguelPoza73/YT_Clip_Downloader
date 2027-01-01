@@ -1,5 +1,7 @@
 @echo off
-rem Abre Clips de YouTube. La primera vez lo prepara todo en .venv, dentro de esta carpeta.
+rem La primera vez lo prepara todo en .venv, dentro de esta carpeta, crea los iconos del
+rem escritorio y del menú Inicio y abre la ventana. Después, abre el programa en el navegador:
+rem sirve de reserva si la ventana falla.
 chcp 65001 >nul
 title Clips de YouTube
 cd /d "%~dp0" || goto parar
@@ -37,6 +39,8 @@ if %estado%==ocupado (
     echo otro sitio, por ejemplo dentro de Documentos.
 )
 if not %estado%==listo goto parar
+start "" ".venv\Scripts\pythonw" -m clips.ventana
+exit /b 0
 
 :abrir
 ".venv\Scripts\python" -m clips || goto parar
@@ -67,10 +71,14 @@ exit /b
 if not exist .venv goto crear
 rem Si .venv es un enlace a otra carpeta, esto quita solo el enlace; si no, no hace nada.
 rmdir .venv 2>nul
-rem Con el programa abierto, Windows no deja borrar su python.exe: así no se toca nada más.
+rem Con el programa abierto, Windows no deja borrar su ejecutable: así no se toca nada más.
+rem El de la ventana es pythonw.exe; el del navegador, python.exe.
+del /f /q ".venv\Scripts\pythonw.exe" >nul 2>nul
+if exist ".venv\Scripts\pythonw.exe" goto en_uso
 del /f /q ".venv\Scripts\python.exe" >nul 2>nul
 if not exist ".venv\Scripts\python.exe" rmdir /s /q .venv 2>nul
 if not exist .venv goto crear
+:en_uso
 echo Hay que volver a preparar el programa, pero sus archivos están en uso.
 echo Si Clips de YouTube está abierto, cierra su ventana y vuelve a abrir iniciar.bat.
 exit /b
@@ -82,6 +90,10 @@ call python -m venv .venv || goto fallo
 ".venv\Scripts\python" -m pip install -q --disable-pip-version-check -r requirements.txt || goto fallo
 rem Se escribe al final: sin este archivo, una instalación a medias se repite desde cero.
 copy /y requirements.txt ".venv\instalado.txt" >nul || goto fallo
+echo.
+".venv\Scripts\python" -m clips.accesos
+if errorlevel 1 (echo No se han podido crear los iconos, pero el programa funciona.
+) else echo Listo. A partir de ahora, ábrelo con el icono "Clips de YouTube y TikTok" del escritorio.
 set "estado=listo"
 exit /b
 

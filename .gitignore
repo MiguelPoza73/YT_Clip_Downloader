@@ -1,6 +1,7 @@
 .venv/
 .venv.lock
 bin/
+registro.txt
 __pycache__/
 .pytest_cache/
 .superpowers/

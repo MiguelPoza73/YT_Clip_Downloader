@@ -1,4 +1,4 @@
-"""Arranque: `python -m clips`."""
+"""Arranque en el navegador: `python -m clips`. Con ventana propia, en `ventana.py`."""
 import ctypes
 import http.client
 import json
@@ -44,6 +44,26 @@ def _ya_abierta(puerto: int) -> bool:
         conexion.close()
 
 
+class PuertoOcupado(Exception):
+    """El puerto lo tiene otro programa; su texto se enseña tal cual."""
+
+
+def ocupar_puerto(puerto: int) -> socket.socket | None:
+    """Reserva el puerto; `None` si esta aplicación ya está abierta."""
+    zocalo = _reservar(puerto)
+    if zocalo is not None:
+        return zocalo
+    try:
+        abierta = _ya_abierta(puerto)
+    except OSError:
+        raise PuertoOcupado(f"El puerto {puerto} está ocupado y no responde. "
+                            "Espera un momento y vuelve a intentarlo.") from None
+    if not abierta:
+        raise PuertoOcupado(f"El puerto {puerto} está ocupado por otro programa. "
+                            "Ciérralo y vuelve a abrir Clips de YouTube.")
+    return None
+
+
 def _al_cerrar_ventana(cola: Cola):
     """Cierra la cola si se cierra la ventana; hay que conservar lo que devuelve."""
     @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.DWORD)
@@ -60,20 +80,14 @@ def main(puerto: int = PUERTO) -> int:
     direccion = f"http://localhost:{puerto}"
     # Antes que la cola, que al crearse borra los clips a medias: podrían ser de otra
     # ventana de esta aplicación.
-    zocalo = _reservar(puerto)
-    if zocalo is None:
-        try:
-            abierta = _ya_abierta(puerto)
-        except OSError:
-            print(f"El puerto {puerto} está ocupado y no responde. "
-                  "Espera un momento y vuelve a intentarlo.")
-            return 1
-        if abierta:
-            webbrowser.open(direccion)
-            return 0
-        print(f"El puerto {puerto} está ocupado por otro programa. "
-              "Ciérralo y vuelve a abrir Clips de YouTube.")
+    try:
+        zocalo = ocupar_puerto(puerto)
+    except PuertoOcupado as e:
+        print(e)
         return 1
+    if zocalo is None:
+        webbrowser.open(direccion)
+        return 0
     cola = Cola(carpeta_destino())
     _aviso = _al_cerrar_ventana(cola)
     print(f"Clips de YouTube está abierto en {direccion}\nPara apagarlo, cierra esta ventana.")

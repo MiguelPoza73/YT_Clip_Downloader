@@ -39,6 +39,10 @@ GET /api/previa/<id de TikTok>
     El vídeo, para verlo en la página; admite Range. Se lee de TikTok según lo pide el
     navegador y no se guarda. 404 si antes no se ha consultado con /api/video.
 
+POST /api/actualizar
+    Entrada: {}
+    200: {"mensaje": "..."}; pone al día yt-dlp, si hay una versión nueva. Puede tardar un minuto.
+
 Los errores son siempre {"error": "texto para enseñar"}: 400 si lo pedido no es válido,
 403 si la petición viene de otra página, 404 si no existe, 502 si falla YouTube o TikTok y 500 si
 falla este programa o no se puede abrir la carpeta.
@@ -52,6 +56,7 @@ from flask import Flask, Response, jsonify, request
 from werkzeug.exceptions import HTTPException
 
 from clips import youtube
+from clips.actualizar import actualizar
 from clips.reglas import ErrorUsuario, enlace_corto, id_de_enlace, leer_tiempo, validar_id, validar_tramo
 from clips.trabajos import Cola, con_calidad, registrar
 from clips.youtube import Video
@@ -186,6 +191,10 @@ def crear_app(cola: Cola, puerto: int) -> Flask:
             return cola.estado(id)
         except KeyError:
             return _error("Ese trabajo ya no existe. Vuelve a pedir los clips.", 404)
+
+    @app.post("/api/actualizar")
+    def poner_al_dia():
+        return {"mensaje": actualizar()}
 
     @app.post("/api/carpeta")
     def abrir_carpeta():

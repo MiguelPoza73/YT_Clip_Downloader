@@ -102,6 +102,12 @@ class Cola:
         with self._cerrojo:
             return [dict(clip) for clip in self._trabajos[id]]
 
+    def ocupada(self) -> bool:
+        """Indica si queda algún clip por terminar."""
+        with self._cerrojo:
+            return any(clip["estado"] in ("espera", "descargando")
+                       for clips in list(self._trabajos.values()) for clip in clips)
+
     def cerrar(self) -> None:
         """Interrumpe el clip en curso, con su ffmpeg, y no empieza ninguno más."""
         self._cerrando.set()

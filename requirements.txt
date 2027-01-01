@@ -4,3 +4,5 @@ flask==3.*
 waitress==3.*
 yt-dlp[default]
 imageio-ffmpeg==0.8.2
+pywebview==6.*
+pywin32

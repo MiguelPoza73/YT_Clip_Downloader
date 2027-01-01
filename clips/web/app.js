@@ -140,7 +140,10 @@ let previa = null; // tramo que se está viendo: {inicio, fin, llegado, desde, a
 let plazo = 0;
 let api = null;
 
-const TERMINADO = 0; // estado de los dos reproductores al acabar el vídeo
+// Estados de los dos reproductores, con los números de YouTube
+const TERMINADO = 0;
+const REPRODUCIENDO = 1;
+const PAUSADO = 2;
 const esTiktok = (id) => /^[0-9]{15,21}$/.test(id);
 
 /** Un vídeo de TikTok en el reproductor del navegador, con los mismos métodos que el de YouTube. */
@@ -164,7 +167,10 @@ class ReproductorTiktok {
   playVideo() { this.#nodo.play().catch(() => {}); } // falla si se pausa antes de empezar
   pauseVideo() { this.#nodo.pause(); }
   getPlaybackRate() { return this.#nodo.playbackRate; }
-  getPlayerState() { return this.#nodo.ended ? TERMINADO : 1; }
+  getPlayerState() {
+    if (this.#nodo.ended) return TERMINADO;
+    return this.#nodo.paused ? PAUSADO : REPRODUCIENDO;
+  }
   getIframe() { return this.#nodo; }
 
   destroy() {
@@ -260,7 +266,8 @@ function vigilarPrevia() {
   const posible = (ahora - previa.antes) / 1000 * reproductor.getPlaybackRate();
   const salto = avance < -0.7 || avance > posible + 1;
   const alInicio = tiempo > previa.inicio - 1 && tiempo < Math.min(previa.inicio + 2, previa.fin);
-  previa.antes = ahora;
+  // A veces el reproductor sigue, pero tarda en decir por dónde va y luego avanza de golpe.
+  if (avance !== 0 || reproductor.getPlayerState() !== REPRODUCIENDO) previa.antes = ahora;
   previa.tiempo = tiempo;
   if (alInicio && (!previa.llegado || ahora - previa.desde < 5000)) {
     // El reproductor tarda un poco en ir al inicio: ese salto es el que hemos pedido.
@@ -555,6 +562,27 @@ $("carpeta").addEventListener("click", async () => {
   } catch (e) {
     if (!(e instanceof ErrorServidor)) throw e;
     escribir($("error-carpeta"), e.message);
+  } finally {
+    boton.disabled = false;
+    devolverFoco(boton);
+  }
+});
+
+
+// Actualizar
+
+$("actualizar").addEventListener("click", async () => {
+  const boton = $("actualizar");
+  const estado = $("estado-actualizar");
+  boton.disabled = true;
+  estado.classList.remove("error");
+  escribir(estado, "Buscando… Puede tardar un minuto.");
+  try {
+    escribir(estado, (await enviar("/api/actualizar", {})).mensaje);
+  } catch (e) {
+    if (!(e instanceof ErrorServidor)) throw e;
+    estado.classList.add("error");
+    escribir(estado, e.message);
   } finally {
     boton.disabled = false;
     devolverFoco(boton);

@@ -11,9 +11,11 @@ Saca trozos de hasta 1 minuto de un vídeo de YouTube o TikTok, con la máxima c
 
 ## Abrir y cerrar
 
-- **Abrir:** doble clic en `iniciar.bat`. Sale una ventana negra y se abre la página en el navegador. La primera vez tarda unos minutos, porque descarga lo que necesita.
-- **Cerrar:** cierra la ventana negra. Si hay un clip a medias, se pierde. Cerrar solo la página no apaga el programa.
-- Si cierras la página sin querer, vuelve a abrir `iniciar.bat`. Ya no verás el progreso de los clips pedidos, pero se terminan y se guardan igualmente.
+- **La primera vez:** doble clic en `iniciar.bat`. Tarda unos minutos, porque descarga lo que necesita. Al terminar crea el icono **Clips de YouTube y TikTok** en el escritorio y en el menú Inicio, y abre el programa.
+- **Abrir:** doble clic en el icono.
+- **Cerrar:** cierra la ventana. Si hay clips sin terminar, pregunta antes.
+- **Si mueves esta carpeta**, el icono deja de funcionar: borra la carpeta `.venv` y abre `iniciar.bat` otra vez.
+- **Si la ventana falla**, `iniciar.bat` abre el programa en el navegador. En ese caso sale una ventana negra, y se apaga cerrándola.
 
 ## Dónde quedan los clips
 
@@ -30,13 +32,14 @@ Un clip de 1 minuto, en el PC donde se probó:
 
 Cambian a menudo y a veces dejan de funcionar con el programa.
 
-1. Cierra la ventana negra.
-2. Doble clic en `actualizar.bat` y espera a que termine.
-3. Abre `iniciar.bat` y vuelve a intentarlo.
+1. Pulsa **Buscar actualización**, al final de la página, y espera a que termine.
+2. Cierra el programa, vuelve a abrirlo e inténtalo otra vez.
+
+Si el programa ni siquiera se abre, `actualizar.bat` hace lo mismo desde fuera.
 
 Si sigue igual, espera unas horas o un día y repite los pasos: la solución puede tardar en salir. Los vídeos privados, con restricción de edad o en directo no funcionan.
 
-Si el programa no se abre o la instalación parece dañada, cierra la ventana negra, borra la carpeta `.venv` y abre `iniciar.bat`: lo prepara todo de nuevo.
+Si el programa no se abre o la instalación parece dañada, ciérralo, borra la carpeta `.venv` y abre `iniciar.bat`: lo prepara todo de nuevo.
 
 Si YouTube pide comprobar que no eres un robot, el programa no puede seguir: solo queda esperar a que lo levante.
 

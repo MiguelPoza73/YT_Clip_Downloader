@@ -97,3 +97,14 @@ Pedida por el usuario porque YouTube bloquea las consultas de yt-dlp desde el 25
 - Vista previa en el reproductor del navegador, con la versión más ligera, que el programa lee de TikTok según se ve y no guarda. No se usa el reproductor oficial porque TikTok lo rechaza con un 429. Si falla, se escriben los tiempos.
 - **Excepción a «sin cookies»:** TikTok solo sirve el vídeo si se le devuelve la cookie anónima que da con la página. No es de ninguna cuenta y no se guarda. Sigue excluido usar la sesión del usuario.
 - Sigue excluido saltarse comprobaciones contra robots, en los dos sitios.
+
+## Ampliación: icono y ventana propia (2027-01-01)
+
+Pedida por el usuario para no abrir el programa con un `.bat`, sin coste.
+
+- Icono en el escritorio y en el menú Inicio, que crea `iniciar.bat` al terminar la instalación. Abre una ventana propia, sin consola ni navegador, con la misma página.
+- Abrirlo otra vez trae al frente la ventana que ya estaba. Al cerrarla se apaga todo; si hay clips sin terminar, pregunta antes.
+- Botón **Buscar actualización** en la página, que hace lo mismo que `actualizar.bat`.
+- Los `.bat` se quedan como reserva: `iniciar.bat` repara la instalación y abre el programa en el navegador.
+- Lo que antes salía en la consola va a `registro.txt`.
+- Descartados: un `.exe`, por los avisos de Windows a los programas sin firmar y porque habría que rehacerlo con cada versión de yt-dlp; arrancar con Windows, por consumir memoria siempre; y una web, porque los sitios bloquean los servidores.

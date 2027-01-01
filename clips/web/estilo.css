@@ -221,6 +221,19 @@ progress::-webkit-progress-bar { background: var(--linea); }
 progress::-webkit-progress-value { background: var(--coral); }
 progress::-moz-progress-bar { background: var(--coral); }
 
+/* Actualizar */
+
+footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 40px;
+  color: var(--suave);
+  font-size: .875rem;
+}
+footer button { min-height: 34px; padding: 0 12px; color: var(--tinta); font-size: .875rem; }
+
 @media (max-width: 860px) {
   .fila { grid-template-columns: 1fr auto auto; row-gap: 4px; }
   .numero, .campo, .pie { grid-column: 1 / -1; }
